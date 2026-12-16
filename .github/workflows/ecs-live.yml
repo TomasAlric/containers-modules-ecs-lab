@@ -45,16 +45,16 @@ jobs:
             core.info('Subject OIDC confirmado ' + expected);
             if (context.ref === 'refs/heads/main') return;
             if (!/^\d{12}$/.test(process.env.ACCOUNT)) throw new Error('Configuração ausente');
-            const {spawnSync} = require('node:child_process');
             const payload = {RoleArn: 'arn:aws:iam::' + process.env.ACCOUNT +
               ':role/ContainersModulesEcsLab-1498701422', RoleSessionName: 'ecs-lab-denial-' + context.runId,
               WebIdentityToken: jwt, DurationSeconds: 900};
-            const result = spawnSync('aws', ['sts','assume-role-with-web-identity',
-              '--region','sa-east-1','--no-sign-request','--cli-input-json','file:///dev/stdin'],
-              {input:JSON.stringify(payload), encoding:'utf8', stdio:['pipe','ignore','pipe']});
-            if (result.status === 0) throw new Error('STS aceitou a branch. Interromper o laboratório.');
-            if (!/\(AccessDenied\).*AssumeRoleWithWebIdentity/.test(result.stderr || ''))
-              throw new Error('Resposta STS inconclusiva');
+            const response = await fetch('https://sts.sa-east-1.amazonaws.com/', {
+              method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30000),
+              body: new URLSearchParams({Action:'AssumeRoleWithWebIdentity', Version:'2011-06-15', ...payload})
+            });
+            if (response.ok) throw new Error('STS aceitou a branch. Interromper o laboratório.');
+            if (response.status !== 403 || !(await response.text()).includes('<Code>AccessDenied</Code>'))
+              throw new Error('Resposta STS inconclusiva, HTTP ' + response.status);
             core.info('STS negou AssumeRoleWithWebIdentity na branch experimental (AccessDenied)');
   offline:
     if: >-
