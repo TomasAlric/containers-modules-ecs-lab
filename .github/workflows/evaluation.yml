@@ -31,6 +31,7 @@ jobs:
           python -B scripts/experiments/test_assessment.py
           python -B scripts/experiments/matrix.py
           python -B scripts/experiments/boundaries.py
+          python -B scripts/experiments/unseen.py
   replay:
     if: >-
       github.repository_id == '1498701422' && github.event.pull_request.head.repo.id == 1498701422 &&

@@ -9,6 +9,8 @@ from assessment import assess, contract, compare
 from boundaries import BASE, BUILD, RUN, STABLE, git, joint
 from matrix import INVENTORY, ADDRESS
 from pr import review
+from ecs_upgrade import assess_ecs, ecs
+from test_lab import plan as scenario, ARN
 from pr.observations import parse
 
 DOCS = "8c95278ef48c38374f143aec65d16d239001f372"
@@ -71,6 +73,30 @@ class Assessment(unittest.TestCase):
         p["resource_changes"][0]["change"]["after"]["id"]="replaced"
         self.assertEqual(assess(p,INVENTORY)["decision"],"REVIEW")
         self.assertEqual(assess(sample(),INVENTORY)["decision"],"COMPATIBLE")
+
+    @patch.dict(ecs.os.environ,EXPECTED_ARN=ARN)
+    def test_ecs_without_result_profile(self):
+        for source in ("upgrade","spot","noop","additive"):
+            p = scenario(source)
+            p.update(format_version="1.2",output_changes={},applyable=source!="noop")
+            for row in p["resource_changes"]:
+                row["type"]=row["address"].split(".")[-2]
+            if source=="additive":
+                p["output_changes"]["novel"] = dict(actions=["create"],before=None,after="public")
+            result=assess_ecs(p)
+            self.assertEqual(result["decision"],"COMPATIBLE")
+            self.assertEqual(result["counts"]["update"],int(source in ("upgrade","spot")))
+            self.assertEqual(bool(result["outputs"]),source=="additive")
+            print("SIMULATED ECS",source,result["counts"],result["outputs"])
+            c=p["resource_changes"][0]["change"]
+            for change in ({"after_unknown":{"tags":True}},{"actions":["forget"]}):
+                with patch.dict(c,change):
+                    self.assertEqual(assess_ecs(p)["decision"],"REVIEW")
+            for op in (["delete"],["create","delete"],["delete","create"]):
+                with patch.dict(c,actions=op):
+                    self.assertEqual(assess_ecs(p)["decision"],"BLOCK")
+            with patch.dict(c["after"],name="foreign"):
+                self.assertEqual(assess_ecs(p)["decision"],"REVIEW")
 
     def test_missing_logs(self):
         with self.assertRaises(RuntimeError):
