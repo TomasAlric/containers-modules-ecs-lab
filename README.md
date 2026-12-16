@@ -8,11 +8,13 @@ O wrapper gerencia as tags de propriedade e `Product = "Containers Products"`. E
 
 ## Resultados e decisões
 
+- [Certificação pré-merge, ganhos e roteiro do comitê](Certificacao-Pre-Merge-ECS.md)
+- [Decisões propostas para V2](docs/experimentos/decisoes-v2.md)
 - [Homologação ECS, evidências e tempos](docs/certificacao-ecs.md)
 - [Operação, interrupção e recuperação](docs/recuperacao.md)
 - [Arquitetura e decisões da V2](docs/adocao.md)
 - [Matriz Terraform 1.6 a 1.17](docs/terraform-1.17.md)
-- [Proposta de proteção da main para o owner](docs/governanca.md)
+- [Proteção da main e autorização por revisão](docs/governanca.md)
 
 A revisão operacional avaliada foi `006447af7583bbc0995f80a577dd77f9f6cdc797`. Uma mudança apenas documental também gera outro SHA. Para repetir o upgrade funcional, mantenha a baseline anterior à tag Product e confira o diff funcional até a main atual. A conclusão de um run não se transfere automaticamente a outro commit.
 
@@ -24,7 +26,7 @@ Com Terraform, Git e Python 3 disponíveis, execute na raiz do repositório.
 bash scripts/contracts.sh
 ```
 
-Use Terraform 1.17.3 para a suíte. O script isola o diretório pessoal e o ambiente dos subprocessos, roda testes Python, 11 contratos sintéticos, quatro cenários de Git local e quatro testes do wrapper com AWS e Time simulados. A inicialização requer acesso ao Registry e ao GitHub. Não forneça credenciais AWS para esses testes.
+Use Terraform 1.17.3 para a suíte. O script isola o diretório pessoal e o ambiente dos subprocessos, roda testes Python, 11 contratos sintéticos, quatro cenários de Git local e quatro testes do wrapper com AWS e Time simulados. A fixture de interação verifica três combinações adicionais. O teste de consumidor sem inputs novos roda para os perfis conhecidos. Ambos validam seus XMLs temporários separadamente. A inicialização requer acesso ao Registry e ao GitHub. Não forneça credenciais AWS para esses testes.
 
 O verificador exige os seis XMLs JUnit desta tentativa, confere nomes e totais e rejeita falhas, duplicatas e casos pulados. O CI de contratos arquiva somente esses XMLs quando a suíte passa. Nos planos simulados, a lista de recursos deve conter apenas o cluster, a associação e a espera local. A estratégia é FARGATE com peso 1 e base 0 mesmo quando a associação inclui Spot. A verificação inclui as tags de propriedade e Container Insights desabilitado. Esses planos representam instalações simuladas. A atualização real e a limpeza pelo backend exigem validação separada.
 
