@@ -4,6 +4,18 @@ Laboratório de certificação de um módulo ECS com Terraform 1.17.3. O wrapper
 
 O padrão é associar FARGATE. A opção `include_spot` acrescenta FARGATE_SPOT mantendo a estratégia padrão. O laboratório não executa tasks, serviços ou instâncias.
 
+O wrapper gerencia as tags de propriedade e `Product = "Containers Products"`. Essas chaves prevalecem sobre valores da mesma chave no mapa do consumidor.
+
+## Resultados e decisões
+
+- [Homologação ECS, evidências e tempos](docs/certificacao-ecs.md)
+- [Operação, interrupção e recuperação](docs/recuperacao.md)
+- [Arquitetura e decisões da V2](docs/adocao.md)
+- [Matriz Terraform 1.6 a 1.17](docs/terraform-1.17.md)
+- [Proposta de proteção da main para o owner](docs/governanca.md)
+
+A revisão operacional avaliada foi `006447af7583bbc0995f80a577dd77f9f6cdc797`. Uma mudança apenas documental também gera outro SHA. Para repetir o upgrade funcional, mantenha a baseline anterior à tag Product e confira o diff funcional até a main atual. A conclusão de um run não se transfere automaticamente a outro commit.
+
 ## Contratos locais
 
 Com Terraform, Git e Python 3 disponíveis, execute na raiz do repositório.
@@ -49,7 +61,7 @@ gh workflow run ecs-live.yml --ref main -f mode=probe
 gh run list --workflow ecs-live.yml --limit 3
 ```
 
-O probe autentica via OIDC, confere STS, inicializa o backend e verifica se o state e o nome do cluster estão livres. A inicialização do S3 pode criar objetos do backend. A sequência entre dispatches é manual. Somente depois de um probe verde na mesma revisão aprovada, execute a certificação.
+O probe autentica via OIDC, confere STS, inicializa o backend e verifica se o state e o nome do cluster estão livres. Na prova isolada com chave inédita, init e inventory retornaram sem criar versões. O state v4 vazio em memória veio com serial 0 e lineage ainda vazio. Erro de acesso deve interromper a leitura. A sequência entre dispatches é manual. Somente depois de um probe verde na mesma revisão aprovada, execute a certificação.
 
 ```bash
 gh workflow run ecs-live.yml --ref main -f mode=lock
@@ -63,15 +75,16 @@ O teste opcional `recovery` provoca um erro controlado após verificar a criaç�
 
 A certificação cria exclusivamente o cluster vazio cp-ecs-lab-1498701422, associa FARGATE, confere a API do ECS e a idempotência. Depois habilita a associação FARGATE_SPOT e confere novamente. Não há execução de workloads. Os planos são salvos e validados antes do apply. A atualização do input Spot exercita uma mudança na configuração. Nenhum desses cenários comprova agendamento.
 
-Após validar o primeiro ciclo, uma segunda revisão pode acrescentar apenas a tag fixa `Product = "Containers Products"` às tags do cluster no wrapper. Preserve `ManagedBy` e `LabRun`. Após revisão e integração, informe em `baseline_sha` o SHA completo da main anterior com o wrapper compatível. O executor exige uma atualização in-place limitada à adição dessa tag, com os mesmos inputs e state. Um no-op, uma substituição ou uma mudança da associação nessa etapa bloqueiam a operação. A alteração de Spot tem plano separado. O processo compara lineage, ARN e IDs e confere a tag na API.
+A segunda revisão acrescentou apenas a tag fixa `Product = "Containers Products"` ao wrapper. Para repetir a prova com o mesmo contrato, informe em `baseline_sha` o SHA completo da primeira revisão da main, sem essa tag. O executor exige uma atualização in-place limitada à adição dessa tag, com os mesmos inputs e state. Um no-op, uma substituição ou uma mudança da associação nessa etapa bloqueiam a operação. A alteração de Spot tem plano separado. O processo compara lineage, ARN e IDs e confere a tag na API.
 
 ```bash
+SHA_ANTERIOR=929b617610c5e26c48e528261be146e191dfdf71
 gh workflow run ecs-live.yml --ref main -f mode=certify -f baseline_sha="$SHA_ANTERIOR"
 ```
 
 ### Limpeza e recuperação
 
-A limpeza no final tenta destruir os recursos gerenciados e verifica o inventário e a ausência ou inatividade do cluster. Caso o runner seja interrompido, verifique se a execução anterior terminou e use a mesma main revisada.
+Consulte o [guia de recuperação](docs/recuperacao.md) antes de agir. A limpeza no final tenta destruir os recursos gerenciados e verifica o inventário e a ausência ou inatividade do cluster. Caso o runner seja interrompido, verifique se a execução anterior terminou e use a mesma main revisada.
 
 ```bash
 gh workflow run ecs-live.yml --ref main -f mode=cleanup
