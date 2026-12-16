@@ -1,0 +1,121 @@
+name: ECS live
+run-name: ECS ${{ inputs.mode }} · ${{ github.ref_name }}
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Operação no laboratório pessoal
+        type: choice
+        required: true
+        options: [identity, denied, probe, lock, greenfield, certify, recovery, cleanup]
+        default: probe
+      baseline_sha:
+        description: SHA anterior da main para upgrade opcional
+        type: string
+        required: false
+permissions: {}
+concurrency:
+  group: ecs-lab-1498701422
+  cancel-in-progress: false
+jobs:
+  identity:
+    if: >-
+      github.repository_id == '1498701422' && github.actor_id == '82914085' &&
+      ((inputs.mode == 'identity' && github.ref == 'refs/heads/main') ||
+       (inputs.mode == 'denied' && github.ref == 'refs/heads/lab/oidc-denial'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    permissions:
+      id-token: write
+    steps:
+      - name: Confirmar o subject efetivo sem checkout
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        env:
+          ACCOUNT: ${{ inputs.mode == 'denied' && secrets.LAB_AWS_ACCOUNT || '' }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+        with:
+          script: |
+            const jwt = await core.getIDToken('sts.amazonaws.com');
+            const claims = JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url'));
+            const expected = 'repo:TomasAlric@82914085/containers-modules-ecs-lab@1498701422:ref:' + context.ref;
+            if (claims.sub !== expected || claims.aud !== 'sts.amazonaws.com' ||
+                claims.iss !== 'https://token.actions.githubusercontent.com' ||
+                claims.repository_id !== '1498701422' || claims.sha !== context.sha)
+              throw new Error('Identidade OIDC divergente. Interromper a preparação.');
+            core.info('Subject OIDC confirmado ' + expected);
+            if (context.ref === 'refs/heads/main') return;
+            if (!/^\d{12}$/.test(process.env.ACCOUNT)) throw new Error('Configuração ausente');
+            const {spawnSync} = require('node:child_process');
+            const payload = {RoleArn: 'arn:aws:iam::' + process.env.ACCOUNT +
+              ':role/ContainersModulesEcsLab-1498701422', RoleSessionName: 'ecs-lab-denial-' + context.runId,
+              WebIdentityToken: jwt, DurationSeconds: 900};
+            const result = spawnSync('aws', ['sts','assume-role-with-web-identity',
+              '--region','sa-east-1','--no-sign-request','--cli-input-json','file:///dev/stdin'],
+              {input:JSON.stringify(payload), encoding:'utf8', stdio:['pipe','ignore','pipe']});
+            if (result.status === 0) throw new Error('STS aceitou a branch. Interromper o laboratório.');
+            if (!/\(AccessDenied\).*AssumeRoleWithWebIdentity/.test(result.stderr || ''))
+              throw new Error('Resposta STS inconclusiva');
+            core.info('STS negou AssumeRoleWithWebIdentity na branch experimental (AccessDenied)');
+  offline:
+    if: >-
+      github.repository_id == '1498701422' && github.ref == 'refs/heads/main' &&
+      github.actor_id == '82914085' && contains(fromJSON('["certify","greenfield","recovery"]'), inputs.mode)
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - run: bash scripts/contracts.sh
+  ecs:
+    needs: offline
+    if: >-
+      always() && !cancelled() && github.repository_id == '1498701422' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor_id == '82914085' &&
+      (inputs.mode == 'cleanup' || inputs.mode == 'probe' || inputs.mode == 'lock' ||
+       needs.offline.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_IN_AUTOMATION: "true"
+      CHECKPOINT_DISABLE: "1"
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_PAGER: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: 1.17.3
+          terraform_wrapper: false
+      - name: Confirmar o commit da main antes de obter a sessão
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+      - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.LAB_AWS_ACCOUNT }}:role/ContainersModulesEcsLab-1498701422
+          role-session-name: ecs-lab-${{ github.run_id }}
+          aws-region: sa-east-1
+          allowed-account-ids: ${{ secrets.LAB_AWS_ACCOUNT }}
+          mask-aws-account-id: true
+          role-duration-seconds: 1800
+      - name: Validar conta, plano, cluster e limpeza
+        env:
+          MODE: ${{ inputs.mode }}
+          BASELINE_SHA: ${{ inputs.baseline_sha }}
+          LAB_AWS_ACCOUNT: ${{ secrets.LAB_AWS_ACCOUNT }}
+          LAB_STATE_BUCKET: ${{ secrets.LAB_STATE_BUCKET }}
+        run: python3 scripts/certify.py
