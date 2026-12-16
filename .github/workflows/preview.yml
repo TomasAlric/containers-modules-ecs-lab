@@ -1,0 +1,44 @@
+name: ECS preview
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft]
+  workflow_run:
+    workflows: ["ECS contracts", "ECS candidate"]
+    types: [in_progress, completed]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+concurrency:
+  group: ecs-preview-reconcile
+  cancel-in-progress: false
+jobs:
+  reconcile:
+    if: github.repository_id == '1498701422' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
+      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
+    steps:
+      # Never check out the PR or run anything from its tree.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Load pinned Release Please kit
+        run: |
+          git init -q "$RUNNER_TEMP/kit-source"
+          git -C "$RUNNER_TEMP/kit-source" fetch -q --depth=1 "https://github.com/$KIT_REPOSITORY.git" "$KIT_REVISION"
+          test "$(git -C "$RUNNER_TEMP/kit-source" rev-parse FETCH_HEAD)" = "$KIT_REVISION"
+          git -C "$RUNNER_TEMP/kit-source" archive FETCH_HEAD kit/release | tar -x -C "$RUNNER_TEMP"
+          npm ci --prefix "$RUNNER_TEMP/kit/release" --ignore-scripts --no-fund --no-audit
+      - name: Reconcile current open PRs
+        run: KIT_ROOT="$RUNNER_TEMP/kit" node scripts/pr/preview.cjs
+        env:
+          GH_TOKEN: ${{ github.token }}

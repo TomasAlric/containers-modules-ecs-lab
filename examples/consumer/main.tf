@@ -57,3 +57,8 @@ output "cluster_arn" {
 output "associated_providers" {
   value = module.ecs.associated_providers
 }
+
+# Older module versions do not export the weight.
+output "fargate_weight" {
+  value = try(module.ecs.fargate_weight, null)
+}

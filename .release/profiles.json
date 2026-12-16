@@ -1,0 +1,13 @@
+{
+  "baseline": "6a5d8445b81fe94a608890c59620e385535ad412",
+  "approved": {
+    "c8999f5108b636383f8465efa8c8b33f0e70f906": {
+      "profile": "run",
+      "expect": "noop"
+    },
+    "94defdaff89f96f008fb51553f7054bf53eb505e": {
+      "profile": "build",
+      "expect": "output"
+    }
+  }
+}

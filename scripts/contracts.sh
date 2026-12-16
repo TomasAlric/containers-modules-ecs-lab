@@ -13,8 +13,12 @@ run_clean() {
 
 run_clean terraform fmt -check -recursive
 run_clean python3 scripts/test_lab.py
+run_clean python3 scripts/test_candidate.py
 run_clean python3 scripts/test_junit.py
 run_clean python3 scripts/test_impact.py
+run_clean terraform -chdir=fixtures/interaction init -input=false -backend=false
+run_clean terraform -chdir=fixtures/interaction test -no-color -junit-xml="$tmp/interaction.xml"
+run_clean python3 scripts/check_junit.py interaction "$tmp/interaction.xml"
 run_clean terraform -chdir=fixtures/local init -input=false -backend=false
 run_clean terraform -chdir=fixtures/local test -no-color -junit-xml="$tmp/local.xml" -run-parallelism=4
 local_result=$(run_clean python3 scripts/check_junit.py local "$tmp/local.xml")
@@ -44,6 +48,7 @@ fi
 wrapper_result=$(run_clean python3 scripts/check_junit.py wrapper "$tmp/wrapper.xml")
 echo "$wrapper_result"
 run_clean python3 scripts/check_mock_plan.py "$tmp/wrapper.jsonl"
+run_clean python3 scripts/client.py
 cp "$tmp/wrapper.xml" wrapper.xml
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
   run_clean python3 scripts/impact.py "$tmp/wrapper.jsonl" "$tmp/wrapper.xml" "${PR_BASE_SHA:-}" >> "$GITHUB_STEP_SUMMARY"
