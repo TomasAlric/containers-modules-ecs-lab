@@ -42,7 +42,7 @@ A role da pipeline é ContainersModulesEcsLab-1498701422. O setup registra no Gi
 
 ### Execução manual
 
-Execute na raiz do clone. Confira o resultado de cada run antes do próximo. Antes de criar a role, execute o modo `identity` para conferir o subject da main. Com a role configurada e a mesma revisão em `lab/oidc-denial`, o modo `denied` nessa branch exige AccessDenied do STS. Nenhum desses dois jobs faz checkout ou executa Terraform.
+Execute na raiz do clone. Confira o resultado de cada run antes do próximo. Antes de criar a role, execute o modo `identity` para conferir o subject da main. Com a role configurada e a revisão de teste `a98b42ddcc1ca24c0f42fc121b295d4696aa4ca0` em `lab/oidc-denial`, o modo `denied` nessa branch exige AccessDenied do STS. Nenhum desses dois jobs faz checkout ou executa Terraform.
 
 ```bash
 gh workflow run ecs-live.yml --ref main -f mode=probe
@@ -57,7 +57,7 @@ gh workflow run ecs-live.yml --ref main -f mode=greenfield
 gh workflow run ecs-live.yml --ref main -f mode=certify
 ```
 
-Execute um comando por vez. O modo `lock` usa dois processos Terraform e verifica criação e retirada do lock nativo pelo próprio Terraform. O modo `greenfield` instala e limpa. O modo `certify` sem SHA recria uma baseline e altera somente o input Spot. Com SHA anterior, altera apenas o código e encerra após a verificação da tag de produto. Cada execução começa sem recursos gerenciados, com uma chave de backend reservada e serialização no Actions. Os registros do state persistem entre execuções.
+Execute um comando por vez. Em uma chave inédita, o Terraform pode retornar um inventário vazio sem persistir o state. Para comparar o objeto, a prova usa a versão e o ETag no S3, incluindo a ausência inicial da chave. O modo `lock` usa dois `plan -refresh-only` no Linux. Ele pausa o primeiro enquanto o lock existe, exige a recusa do segundo e retoma o primeiro no bloco final. Confere a saída do processo, a liberação normal e o state inalterado. O modo `greenfield` instala e limpa. O modo `certify` sem SHA recria uma baseline e altera somente o input Spot. Com SHA anterior, altera apenas o código e encerra após a verificação da tag de produto. Cada execução começa sem recursos gerenciados, com uma chave de backend reservada e serialização no Actions. Os registros do state persistem entre execuções.
 
 O teste opcional `recovery` provoca um erro controlado após verificar a criação e tenta reinicializar e limpar no bloco final. A execução deve ficar vermelha. Verifique a limpeza separadamente pela API e pelo state. Evite novas criações se houver resíduos.
 

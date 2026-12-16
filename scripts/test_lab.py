@@ -76,8 +76,41 @@ class TestLab(unittest.TestCase):
         with patch.object(c,"tf",return_value="") as tf:
             self.assertEqual(c.inventory(),set())
             tf.assert_called_once_with("state","pull")
+    def test_new_s3_backend(self):
+        state=dict(version=4,lineage="new",serial=0,resources=[])
+        with patch.object(c,"tf",return_value=c.json.dumps(state)) as tf:
+            self.assertEqual(c.inventory(),set())
+            tf.assert_called_once_with("state","pull")
+    def test_unknown_state_format(self):
+        for raw in ("{}",'{"version":4,"resources":null}','{"version":5,"resources":[]}'):
+            with patch.object(c,"tf",return_value=raw), self.assertRaises(SystemExit):
+                c.inventory()
+    def test_state_command_failure(self):
+        for sequence in ([RuntimeError()],['{"version":4,"resources":[{}]}', RuntimeError()]):
+            with patch.object(c,"tf",side_effect=sequence), self.assertRaises(RuntimeError):
+                c.inventory()
+    def test_lock_release_on_failed_contention(self):
+        import signal
+        from types import SimpleNamespace
+        head=SimpleNamespace(returncode=0,stdout='{"VersionId":"a","ETag":"b"}')
+        missing=SimpleNamespace(returncode=1,stderr="(404)")
+        for failed in (False,True):
+            second=SimpleNamespace(returncode=0 if failed else 1,stderr="Error acquiring the state lock")
+            with patch.dict(c.os.environ,LAB_STATE_BUCKET="fixture"), \
+                    patch.object(c.subprocess,"run",side_effect=[missing,head,head,head,second,missing,head]), \
+                    patch.object(c.subprocess,"Popen") as launch, patch.object(c,"inventory",return_value=set()):
+                holder=launch.return_value
+                holder.poll.return_value=None
+                holder.wait.return_value=0
+                if failed:
+                    with self.assertRaises(SystemExit): c.lock_probe()
+                else:
+                    c.lock_probe()
+                self.assertEqual([call.args[0] for call in holder.send_signal.call_args_list],
+                                 [signal.SIGSTOP,signal.SIGCONT])
+                holder.wait.assert_called_once()
     def test_reject_foreign_state(self):
-        with patch.object(c,"tf",side_effect=["{}","aws_instance.unknown"]):
+        with patch.object(c,"tf",side_effect=['{"version":4,"resources":[{}]}',"aws_instance.unknown"]):
             with self.assertRaises(SystemExit): c.inventory()
     def test_no_replacement(self):
         for action in [["delete","create"],["create","delete"],["delete"],["create"],["forget"]]:

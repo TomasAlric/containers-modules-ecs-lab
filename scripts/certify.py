@@ -96,7 +96,14 @@ def select(sha,spot):
           "upstream",UPSTREAM_SHA, "lock",hashlib.sha256((CWD/".terraform.lock.hcl").read_bytes()).hexdigest(),flush=True)
 
 def inventory():
-    if not tf("state","pull"):
+    raw=tf("state","pull")
+    if not raw:
+        return set()
+    # On a new S3 key, pull can synthesize an empty v4 state while list fails.
+    state=json.loads(raw)
+    require(isinstance(state,dict) and state.get("version")==4 and
+            isinstance(state.get("resources"),list),"Formato de state inesperado")
+    if not state["resources"]:
         return set()
     addresses=set(tf("state","list").splitlines())
     managed={a for a in addresses if ".data." not in a}
@@ -259,32 +266,38 @@ def cleanup(sha,lineage=None):
     raise RuntimeError("Cleanup pendente na AWS")
 
 def lock_probe():
-    # console obtains the native backend lock. Only its own normal exit releases it.
-    def locked():
+    import signal
+    def object_version(key):
         args=["aws","s3api","head-object","--bucket",os.environ["LAB_STATE_BUCKET"],
-              "--key",KEY+".tflock","--region",REGION]
-        result=subprocess.run(args,capture_output=True,text=True)
-        if not result.returncode: return True
-        require("(404)" in result.stderr,"Consulta ao lock inconclusiva")
-        return False
+              "--key",key,"--region",REGION]
+        result=subprocess.run(args,capture_output=True,text=True,timeout=15)
+        if not result.returncode:
+            metadata=json.loads(result.stdout)
+            return metadata["VersionId"],metadata["ETag"]
+        require("(404)" in result.stderr,"Consulta ao backend inconclusiva")
+        return None
+    def locked():
+        return object_version(KEY+".tflock") is not None
     require(not locked(),"Lock preexistente. Não remover.")
-    before=tf("state","pull")
-    proc=subprocess.Popen(["terraform","console","-no-color"],cwd=CWD,stdin=subprocess.PIPE,
-                          stdout=subprocess.DEVNULL,stderr=subprocess.PIPE,text=True)
+    before=object_version(KEY)
+    cmd=["terraform","plan","-refresh-only","-no-color","-input=false","-lock-timeout=0s"]
+    proc=subprocess.Popen(cmd,cwd=CWD,stdin=subprocess.DEVNULL,
+                          stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     try:
         for _ in range(25):
-            require(proc.poll() is None,"Console encerrou antes do teste")
+            require(proc.poll() is None,"Plano inicial terminou antes da observação")
             if locked(): break
-            time.sleep(1)
         else: raise RuntimeError("Lock não observado")
-        result=subprocess.run(["terraform","plan","-no-color","-input=false","-lock-timeout=1s"],
-                              cwd=CWD,capture_output=True,text=True)
+        # Keep the first plan in its critical section. Never delete a lock ourselves.
+        proc.send_signal(signal.SIGSTOP)
+        require(proc.poll() is None and locked(),"Lock liberado antes da disputa")
+        result=subprocess.run(cmd,cwd=CWD,capture_output=True,text=True,timeout=45)
         require(result.returncode==1 and "Error acquiring the state lock" in result.stderr,
                 "Segundo processo não confirmou contenção")
     finally:
-        proc.communicate(input="",timeout=60)
-        require(proc.returncode==0 and not locked(),"Lock pendente. Reconciliar pelo owner.")
-    require(tf("state","pull")==before,"State alterado durante a contenção")
+        if proc.poll() is None: proc.send_signal(signal.SIGCONT)
+        require(proc.wait(timeout=120)==0 and not locked(),"Verifique término do plano e lock")
+    require(object_version(KEY)==before and not inventory(),"State alterado durante a contenção")
     print("Lock S3 observado, segundo processo bloqueado, liberação normal e state inalterado")
 
 def compare_identity(initial,final):
