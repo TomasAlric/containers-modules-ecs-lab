@@ -1,5 +1,9 @@
 # Containers Products · ECS Lab
 
+[Relatório da homologação AWS](docs/certificacao-ecs.md) · [Arquitetura e adoção](docs/adocao.md) · [Matriz Terraform](fixtures/modern/GUIDE.md)
+
+Esta branch preserva a primeira revisão do wrapper e acrescenta testes e documentação. A [segunda revisão integrada](https://github.com/TomasAlric/containers-modules-ecs-lab/tree/e4f48c17c913caecf26e4c6fa43149347fe4a4f6) contém a tag Product. Os ajustes de backend estão no [PR 3](https://github.com/TomasAlric/containers-modules-ecs-lab/pull/3), pendente de revisão.
+
 Laboratório de certificação de um módulo ECS com Terraform 1.17.3. O wrapper usa o [submódulo público ECS Cluster 7.9.0](https://github.com/terraform-aws-modules/terraform-aws-ecs/tree/v7.9.0/modules/cluster).
 
 O padrão é associar FARGATE. A opção `include_spot` acrescenta FARGATE_SPOT mantendo a estratégia padrão. O laboratório não executa tasks, serviços ou instâncias.
