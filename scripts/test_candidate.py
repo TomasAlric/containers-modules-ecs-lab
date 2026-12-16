@@ -76,6 +76,20 @@ class TestCandidate(unittest.TestCase):
             with patch.object(review,"api",side_effect=[{"workflow_runs":[r]},jobs,assets]):
                 self.assertEqual(review.latest_ci(7,"head","old")["status"],status)
 
+    def test_stale_pr_base_cannot_authorize(self):
+        repo = {"id": review.REPOSITORY_ID}
+        pr = dict(state="open", base=dict(ref="main",sha="old",repo=repo),
+                  head=dict(sha="feature",repo=repo), draft=False, title="fix: tags", body="",
+                  merge_commit_sha="old-merge")
+        anchor = review.configuration("brownfield")
+        replies = [pr, {"sha":"new"}, {"id":anchor["release_id"],"tag_name":anchor["tag"]},
+                   {"object":{"sha":anchor["commit"]}}, {"workflow_runs":[]}]
+        with patch.object(review, "api", side_effect=replies), patch.object(review, "git",
+                side_effect=["new","","feature",anchor["tree"],"head-tree","base-tree"]):
+            s = review.snapshot(7)
+        self.assertEqual((s["base"],s["observed"],s["profile"]), ("new","old","stale"))
+        self.assertFalse(s["current"])
+
     def test_cleanup_survives_failure(self):
         reviewed = dict(head="head", stable="stable")
         with patch.object(review,"authorized",return_value=reviewed), \
