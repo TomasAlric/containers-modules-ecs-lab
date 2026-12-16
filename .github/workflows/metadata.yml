@@ -1,0 +1,13 @@
+name: ECS metadata
+on:
+  pull_request:
+    branches: [main]
+    types: [edited, ready_for_review, converted_to_draft]
+permissions: {}
+jobs:
+  signal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      # No checkout, no PR input and no artifact. The reader re-fetches current facts.
+      - run: echo 'Metadata changed'
