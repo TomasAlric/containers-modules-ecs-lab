@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "github": {
+    "server": "https://github.com",
+    "api": "https://api.github.com",
+    "graphql": "https://api.github.com/graphql",
+    "repository": "TomasAlric/containers-modules-ecs-lab"
+  },
+  "branch": "main",
+  "package_path": ".",
+  "changelog_path": "CHANGELOG.md",
+  "tag": {
+    "include_v": true,
+    "component": "",
+    "separator": "-"
+  },
+  "release_files": [
+    "README.md",
+    "versions.tf"
+  ],
+  "environment": "release",
+  "mode": "preview",
+  "publisher": {
+    "id": 82914085,
+    "login": "TomasAlric"
+  },
+  "kit": {
+    "source": "shared",
+    "repository": "TomasAlric/terraform-module-release-please-poc",
+    "revision": "8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39"
+  },
+  "policy_version": 4,
+  "ci": {
+    "workflow_id": 456059826,
+    "path": ".github/workflows/contracts.yml",
+    "integration_id": 15368,
+    "check": "contracts",
+    "prepare_job": "Preview",
+    "artifact_prefix": "ecs-contracts",
+    "comment_author_id": 41898282
+  },
+  "certification": {
+    "adapter": "ecs",
+    "terraform_version": "1.17.3",
+    "suite_revision": "ecs-lab-v1",
+    "allow_retention": false,
+    "policy_paths": [
+      "scripts/certify.py",
+      "scripts/pr/review.py",
+      ".release/profiles.json"
+    ],
+    "matrix": [
+      {
+        "id": "contracts",
+        "job": "offline",
+        "required": [
+          "contracts"
+        ],
+        "parameters": {
+          "provisions": false
+        }
+      },
+      {
+        "id": "ecs",
+        "job": "ecs",
+        "required": [
+          "fresh_installation",
+          "upgrade",
+          "idempotency",
+          "cleanup",
+          "critical_preservation",
+          "plan_policy",
+          "runtime"
+        ],
+        "parameters": {
+          "provisions": true
+        }
+      }
+    ]
+  }
+}

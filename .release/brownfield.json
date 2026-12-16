@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "repository": "TomasAlric/containers-modules-ecs-lab",
+  "version": "1.0.0",
+  "tag": "v1.0.0",
+  "latest": "v1.0.0",
+  "commit": "5d9fa99b081abb6dfd7cf392a699dd4da55b9835",
+  "tree": "41392933a240fb7c72053cf976d514626ba4124d",
+  "release_id": 484407490,
+  "kind": "github-release"
+}
