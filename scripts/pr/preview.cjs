@@ -79,17 +79,16 @@ function body(ctx,s,view,live) {
   if (live.id) links.push('[AWS]('+ctx.url+'/actions/runs/'+live.id+')');
   if (links.length) lines.push('',links.join(' · '));
   lines.push('', '<details><summary>Revisão, autorização e evidência</summary>', '');
-  for (const key of ['head','base','merge','tree','stable','policy','metadata','ticket'])
+  for (const key of ['head','base','observed','merge','tree','stable','policy','metadata','ticket'])
     if (s[key]) lines.push('- '+key+' `'+s[key]+'`');
   if (ci.artifact) lines.push('- JUnit '+ci.artifact+' · `'+ci.digest+'`');
   lines.push('- Terraform 1.17.3 · Release Please 17.6.0 · preview informativo', '', '</details>');
   return lines.join('\n');
 }
-async function preview(ctx,number) {
+async function preview(ctx,number,stable) {
   const s = snapshot(number);
   const pr = ctx.repoApi('pulls/'+number);
-  const stable = resolveStableBaseline(ctx,s.base);
-  requireThat(pr.head.sha === s.head && pr.base.sha === s.base && stable.commit === s.stable,'Revisão mudou');
+  requireThat(pr.head.sha === s.head && pr.base.sha === s.observed && stable.commit === s.stable,'Revisão mudou');
   const v = s.current ? (await forecast(ctx,s.base,stable,pr)).view : null;
   if (v) v.stable=stable.tag;
   const live=aws(ctx,s);
@@ -97,7 +96,7 @@ async function preview(ctx,number) {
   const current=snapshot(number);
   const finalPr=ctx.repoApi('pulls/'+number);
   requireThat(current.ticket === s.ticket && metadata(finalPr)===metadata(pr) &&
-    finalPr.head.sha===s.head && finalPr.base.sha===s.base && finalPr.state==='open' &&
+    finalPr.head.sha===s.head && finalPr.base.sha===s.observed && finalPr.state==='open' &&
     JSON.stringify(aws(ctx,current))===JSON.stringify(live),'Reconciliar novamente');
   upsert(ctx,finalPr,result);
   console.log('PR',number,s.profile,s.ci.status,live.state,v?.individual.increment,v?.accumulated.increment);
@@ -126,7 +125,7 @@ async function main() {
   requireThat(process.env.GITHUB_ACTIONS==='true','Escrita somente em workflow confiável');
   for (const pr of prs) {
     for(let attempt=1;attempt<=3;attempt++) {
-      try { await preview(ctx,pr.number); break; }
+      try { await preview(ctx,pr.number,stable); break; }
       catch(error) {
         if (attempt===3) {
           console.error('Falha ao reconciliar PR',pr.number,error.name);
