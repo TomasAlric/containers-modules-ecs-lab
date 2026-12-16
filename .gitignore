@@ -1,0 +1,12 @@
+**/.terraform/
+*.tfstate*
+*.tfvars*
+*.tfplan
+plan.bin
+crash.log
+__pycache__/
+*.xml
+*.plan
+*.tfbackend
+.env
+*.pem
