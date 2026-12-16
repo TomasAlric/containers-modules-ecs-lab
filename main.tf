@@ -41,7 +41,7 @@ module "cluster" {
   default_capacity_provider_strategy = {
     FARGATE = { weight = 1, base = 0 }
   }
-  tags = merge(var.tags, { ManagedBy = "ContainersProductsLab", LabRun = var.name })
+  tags = merge(var.tags, { ManagedBy = "ContainersProductsLab", LabRun = var.name, Product = "Containers Products" })
 }
 
 output "cluster_name" {
