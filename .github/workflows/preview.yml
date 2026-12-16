@@ -1,10 +1,7 @@
 name: ECS preview
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft]
   workflow_run:
-    workflows: ["ECS contracts", "ECS candidate"]
+    workflows: ["ECS contracts", "ECS candidate", "ECS metadata"]
     types: [in_progress, completed]
   push:
     branches: [main]
@@ -18,7 +15,11 @@ concurrency:
   cancel-in-progress: false
 jobs:
   reconcile:
-    if: github.repository_id == '1498701422' && (github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main')
+    if: >-
+      github.repository_id == '1498701422' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.event != 'push' &&
+          (github.event.workflow_run.name != 'ECS metadata' || github.event.action == 'completed')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
