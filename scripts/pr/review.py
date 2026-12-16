@@ -1,0 +1,128 @@
+"""Trusted main checkout only. Read PR objects as Git data. Never run a PR script."""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO = "TomasAlric/containers-modules-ecs-lab"
+OWNER = 82914085
+REPOSITORY_ID = 1498701422
+
+
+def ensure(ok, reason):
+    if not ok:
+        raise RuntimeError(reason)
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args], text=True).strip()
+
+
+def api(path):
+    return json.loads(subprocess.check_output(["gh", "api", f"repos/{REPO}/{path}"]))
+
+
+def digest(data):
+    return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def configuration(path):
+    return json.loads(Path(".release", path + ".json").read_text())
+
+
+def classify(base, head):
+    policy = configuration("profiles")
+    files = git("diff", "--no-renames", "--name-only", base, head).splitlines()
+    if files and all(f == "README.md" or (f.startswith("docs/") and f.endswith(".md")) for f in files):
+        return "docs"
+    if files != ["main.tf"] or git("rev-parse", base + ":main.tf") != policy["baseline"]:
+        return "unreviewed"
+    mode, kind, blob = git("ls-tree", head, "--", "main.tf").split()[:3]
+    ensure((mode, kind) == ("100644", "blob"), "Modo de arquivo inesperado")
+    return policy["approved"].get(blob, {}).get("profile", "unreviewed")
+
+
+def latest_ci(number, head, base):
+    entries = api("actions/workflows/contracts.yml/runs?event=pull_request&per_page=100&head_sha=" + head)
+    runs = [r for r in entries["workflow_runs"] if r["head_sha"] == head and
+            r["workflow_id"] == 456059826 and r["event"] == "pull_request" and
+            r["head_repository"]["id"] == REPOSITORY_ID and
+            r["display_title"].startswith(f"contracts pr-{number} base-")]
+    if not runs:
+        return {"status": "missing"}
+    r = max(runs, key=lambda item: item["id"])
+    run = f'actions/runs/{r["id"]}'
+    ci = {"id": r["id"], "attempt": r["run_attempt"], "status": r["conclusion"] or "pending"}
+    if r["display_title"] != f"contracts pr-{number} base-{base}":
+        ci["status"] = "stale"
+    if ci["status"] == "success":
+        jobs = api(run + f'/attempts/{ci["attempt"]}/jobs')["jobs"]
+        assets = api(run + "/artifacts")["artifacts"]
+        match = [a for a in assets if a["name"] == f'ecs-contracts-{r["id"]}-{ci["attempt"]}' and
+                 not a["expired"] and re.fullmatch("sha256:[a-f0-9]{64}", a.get("digest") or "")]
+        if len(jobs) != 1 or jobs[0]["name"] != "contracts" or jobs[0]["conclusion"] != "success" or len(match) != 1:
+            ci["status"] = "incomplete"
+        else:
+            ci.update(artifact=match[0]["id"], digest=match[0]["digest"])
+    return ci
+
+
+def snapshot(number):
+    ensure(isinstance(number, int) and number > 0, "PR inválido")
+    pr = api(f"pulls/{number}")
+    ensure(pr["state"] == "open" and pr["base"]["ref"] == "main" and
+           all((pr[side]["repo"] or {}).get("id") == REPOSITORY_ID for side in ["head", "base"]),
+           "PR fora do laboratório")
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    ensure(git("rev-parse", "HEAD") == base == api("commits/main")["sha"], "Base mudou")
+    git("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head")
+    ensure(git("rev-parse", "FETCH_HEAD") == head, "Head mudou")
+    anchor = configuration("brownfield")
+    stable = api("releases/latest")
+    ensure(stable["id"] == anchor["release_id"] and stable["tag_name"] == anchor["tag"] and
+           api("git/ref/tags/" + anchor["tag"])["object"]["sha"] == anchor["commit"] and
+           git("rev-parse", anchor["commit"] + "^{tree}") == anchor["tree"], "Stable divergente")
+    merge = pr.get("merge_commit_sha")
+    tree = git("rev-parse", head + "^{tree}")
+    current = False
+    if merge and git("merge-base", base, head) == base:
+        try:
+            git("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/merge")
+            current = (git("rev-parse", "FETCH_HEAD") == merge and
+                       git("show", "-s", "--format=%P", merge) == base + " " + head and
+                       git("rev-parse", merge + "^{tree}") == tree)
+        except subprocess.CalledProcessError:
+            current = False
+    policy = git("rev-parse", base + "^{tree}")
+    result = dict(number=number, base=base, head=head, merge=merge, tree=tree,
+                  stable=anchor["commit"], policy=policy, current=current, draft=pr["draft"],
+                  metadata=digest([pr["title"], pr["body"] or ""]),
+                  profile=classify(base, head) if current else "stale",
+                  ci=latest_ci(number, head, base))
+    result["ticket"] = digest(result)
+    return result
+
+
+def authorized():
+    e = os.environ
+    ensure(e["GITHUB_REPOSITORY"] == REPO and e["GITHUB_REPOSITORY_ID"] == str(REPOSITORY_ID)
+           and e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main"
+           and e["GITHUB_ACTOR_ID"] == str(OWNER) and e["GITHUB_RUN_ATTEMPT"] == "1",
+           "Exige um novo dispatch do owner na main")
+    data = snapshot(int(e["PR_NUMBER"]))
+    ensure(data["current"] and not data["draft"] and data["base"] == e["GITHUB_SHA"]
+           and data["profile"] in ("run", "build") and data["ci"]["status"] == "success"
+           and data["head"] == e["APPROVED_HEAD"] and data["ticket"] == e["APPROVED_TICKET"],
+           "Autorização, conteúdo ou contrato desatualizado")
+    return data
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 2:
+        print(json.dumps(snapshot(int(sys.argv[1]))))
+    else:
+        checked = authorized()
+        print("Revisão conferida", checked["profile"], checked["head"], checked["merge"], checked["tree"])
