@@ -49,7 +49,7 @@ def latest_ci(number, head, base):
     entries = api("actions/workflows/contracts.yml/runs?event=pull_request&per_page=100&head_sha=" + head)
     runs = [r for r in entries["workflow_runs"] if r["head_sha"] == head and
             r["workflow_id"] == 456059826 and r["event"] == "pull_request" and
-            r["head_repository"]["id"] == REPOSITORY_ID and
+            (r.get("head_repository") or {}).get("id") == REPOSITORY_ID and
             r["display_title"].startswith(f"contracts pr-{number} base-")]
     if not runs:
         return {"status": "missing"}

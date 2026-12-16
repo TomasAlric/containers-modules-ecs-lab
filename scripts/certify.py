@@ -153,17 +153,43 @@ def has_unknown(value):
     if isinstance(value,list): return any(map(has_unknown,value))
     return value is True
 
-def check_plan(plan,phase,owned=None):
-    require(phase in {"create","upgrade","spot","delete"},"Fase inválida")
-    require(plan.get("complete") is True and plan.get("errored") is False and plan.get("applyable") is True,
+def complete_plan(plan,phase):
+    require(phase in {"create","upgrade","spot","delete","noop","output"},"Fase inválida")
+    require(plan.get("complete") is True and plan.get("errored") is False
+            and plan.get("applyable") is (phase!="noop"),
             "Plano incompleto ou não aplicável")
     require(not plan.get("resource_drift") and not plan.get("deferred_changes"),"Drift ou ações adiadas")
+    require(not plan.get("action_invocations"),"Ação adicional não permitida")
+
+
+def compatible_outputs(plan,phase):
+    updates=set()
+    for name,change in plan.get("output_changes",{}).items():
+        require(name in {"fargate_weight","cluster_arn","associated_providers"}
+                and not has_unknown(change.get("after_unknown")),"Output desconhecido")
+        if change["actions"]==["no-op"]:
+            require(change.get("before")==change.get("after"),"Output inconsistente")
+            continue
+        require(name=="fargate_weight" and change["actions"] in (["create"],["update"])
+                and change.get("before") is None and type(change.get("after")) is int
+                and change["after"]==1,"Mudança de output fora do contrato")
+        updates.add(name)
+    require(updates==({"fargate_weight"} if phase=="output" else set()),"Efeito de output divergente")
+
+
+def check_plan(plan,phase,owned=None):
+    complete_plan(plan,phase)
+    if phase in {"noop","output"}:
+        compatible_outputs(plan,phase)
     changes={}
     seen=set()
     for r in plan.get("resource_changes",[]):
         a=r["address"]
         change=r["change"]
         action=change["actions"]
+        if phase in {"noop","output"}:
+            require(action==["no-op"] and not has_unknown(change.get("after_unknown")),
+                    "A revisão compatível não pode alterar infraestrutura")
         if r["mode"]=="data":
             require(action in [["read"],["no-op"]],"Operação de leitura inesperada")
             continue
@@ -224,10 +250,19 @@ def stage(phase,owned=None):
             print("Atributo autorizado", "tags.Product" if phase=="upgrade" else "capacity_providers",
                   "sem substituições ou exclusões",flush=True)
         if phase!="delete":
+            if os.environ.get("MODE")=="candidate":
+                from pr.review import authorized
+                authorized()
             current=run("git","ls-remote","--exit-code",WRAPPER_URL,"refs/heads/main",cwd=ROOT)
             require(current.split()[0]==os.environ["GITHUB_SHA"],"A main mudou durante a validação")
         require(hashlib.sha256(path.read_bytes()).hexdigest()==digest,"Plano alterado")
-        if changes: tf("apply","-input=false","-lock-timeout=45s","plan.bin")
+        if phase=="noop":
+            print("No-op confirmado. Nenhum apply necessário.",flush=True)
+            return PRODUCT
+        if phase=="output":
+            print("Somente output fargate_weight, sem operação de infraestrutura",flush=True)
+        require(changes or phase=="output","Apply sem mudança")
+        tf("apply","-input=false","-lock-timeout=45s","plan.bin")
         require(hashlib.sha256(path.read_bytes()).hexdigest()==digest,"Binário mudou durante o apply")
         print("Apply confirmado com o mesmo binário",digest,flush=True)
         if phase!="delete":
@@ -305,10 +340,44 @@ def compare_identity(initial,final):
     require(final[3]>initial[3],"Serial não avançou na atualização")
     print("Lineage, ARN e três IDs preservados. Serial",initial[3],"→",final[3],flush=True)
 
+def candidate():
+    from pr.review import authorized, configuration
+    review=authorized()
+    stable,head=review["stable"],review["head"]
+    blob=run("git","rev-parse",head+":main.tf",cwd=ROOT)
+    expectation=configuration("profiles")["approved"][blob]["expect"]
+    files=[CWD/"main.tf",CWD/".terraform.lock.hcl"]
+    original=[p.read_bytes() for p in files]
+    for scenario,first in [("Greenfield",head),("Brownfield",stable)]:
+        authorized()
+        select(first,False)
+        require(not inventory() and status() is None,"Ambiente ocupado")
+        selected=first
+        lineage=None
+        try:
+            initial=validate(False,stage("create"))
+            lineage=initial[0]
+            if scenario=="Brownfield":
+                authorized()
+                select(head,False)
+                selected=head
+                require([p.read_bytes() for p in files]==original,"Consumidor divergente")
+                final=validate(False,stage(expectation))
+                if expectation=="noop":
+                    require(initial==final,"State mudou durante no-op")
+                else:
+                    compare_identity(initial,final)
+                    require(tf("output","-json","fargate_weight")=="1","Output divergente")
+        finally:
+            cleanup(selected,lineage)
+        print(scenario,"PASS com limpeza",flush=True)
+    authorized()
+
+
 def main():
     e=os.environ
     mode=e["MODE"]
-    require(mode in {"probe","certify","greenfield","recovery","lock","cleanup"} and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REF")=="refs/heads/main" and e.get("GITHUB_REPOSITORY")==REPO and e.get("GITHUB_REPOSITORY_ID")==RID,"Contexto inválido")
+    require(mode in {"candidate","probe","certify","greenfield","recovery","lock","cleanup"} and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REF")=="refs/heads/main" and e.get("GITHUB_REPOSITORY")==REPO and e.get("GITHUB_REPOSITORY_ID")==RID,"Contexto inválido")
     sha=e["GITHUB_SHA"]
     base=e.get("BASELINE_SHA") or sha
     require(not e.get("BASELINE_SHA") or base!=sha,"O SHA de baseline deve ser anterior à candidata")
@@ -324,6 +393,8 @@ def main():
     require(e["LAB_STATE_BUCKET"]==f"cp-ecs-state-{RID}-{account}","Bucket inesperado")
     e.update(TF_VAR_lab_account_id=account,TF_VAR_name=NAME,EXPECTED_ARN=f"arn:aws:ecs:{REGION}:{account}:cluster/{NAME}")
     print("STS confirmou conta e role esperadas em",REGION,flush=True)
+    if mode=="candidate":
+        return candidate()
     if mode=="cleanup":
         cleanup(sha)
         return

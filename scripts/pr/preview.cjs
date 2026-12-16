@@ -42,11 +42,12 @@ function body(ctx,s,view,live) {
   const eligible = ['run','build'].includes(s.profile) && s.current && !s.draft;
   const passed = eligible && ci.status === 'success' && live.state === 'success';
   let action;
-  if (!s.current || live.state === 'invalid') action = '⚠️ Evidência invalidada. Revalidar a proposta atual.';
+  if (!s.current) action = '⚠️ Evidência invalidada. Revalidar a proposta atual.';
   else if (ci.status === 'failure') action = '❌ Contratos falharam. Corrija o primeiro erro no CI.';
   else if (ci.status !== 'success') action = '⏳ Conferir contratos · ' + (status[ci.status] || 'sem confirmação');
   else if (s.profile === 'docs') action = '📄 Revisar documentação. AWS não aplicável.';
   else if (!eligible) action = '⚠️ Revisão de escopo pendente. AWS bloqueada.';
+  else if (live.state === 'invalid') action = '⚠️ AWS invalidada. Revisar e autorizar novamente.';
   else if (passed) action = '✅ Piloto AWS concluído. Revisar a inclusão no lote.';
   else if (live.state === 'absent') action = '⏳ Owner · revisar e autorizar o SHA para AWS.';
   else if (live.state === 'pending') action = '⏳ Aguardar certificação na AWS.';
@@ -128,7 +129,7 @@ async function main() {
       try { await preview(ctx,pr.number); break; }
       catch(error) {
         if (attempt===3) {
-          console.error('Falha ao reconciliar PR',pr.number,error.message.slice(0,160));
+          console.error('Falha ao reconciliar PR',pr.number,error.name);
           process.exitCode=1;
         } else await new Promise(resolve=>setTimeout(resolve,2000));
       }

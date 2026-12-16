@@ -16,7 +16,7 @@
   },
   "release_files": [
     "README.md",
-    "versions.tf"
+    "examples/README.md", "versions.tf"
   ],
   "environment": "release",
   "mode": "preview",
