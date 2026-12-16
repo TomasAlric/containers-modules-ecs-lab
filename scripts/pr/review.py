@@ -76,8 +76,11 @@ def snapshot(number):
     ensure(pr["state"] == "open" and pr["base"]["ref"] == "main" and
            all((pr[side]["repo"] or {}).get("id") == REPOSITORY_ID for side in ["head", "base"]),
            "PR fora do laboratório")
-    base, head = pr["base"]["sha"], pr["head"]["sha"]
-    ensure(git("rev-parse", "HEAD") == base == api("commits/main")["sha"], "Base mudou")
+    # The PR object can keep its old base SHA after a push. It is evidence of
+    # staleness, never authority to replace the protected branch tip.
+    base, head = api("commits/main")["sha"], pr["head"]["sha"]
+    observed = pr["base"]["sha"]
+    ensure(git("rev-parse", "HEAD") == base, "Base mudou")
     git("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head")
     ensure(git("rev-parse", "FETCH_HEAD") == head, "Head mudou")
     anchor = configuration("brownfield")
@@ -88,7 +91,7 @@ def snapshot(number):
     merge = pr.get("merge_commit_sha")
     tree = git("rev-parse", head + "^{tree}")
     current = False
-    if merge and git("merge-base", base, head) == base:
+    if observed == base and merge and git("merge-base", base, head) == base:
         try:
             git("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/merge")
             current = (git("rev-parse", "FETCH_HEAD") == merge and
@@ -97,7 +100,7 @@ def snapshot(number):
         except subprocess.CalledProcessError:
             current = False
     policy = git("rev-parse", base + "^{tree}")
-    result = dict(number=number, base=base, head=head, merge=merge, tree=tree,
+    result = dict(number=number, base=base, observed=observed, head=head, merge=merge, tree=tree,
                   stable=anchor["commit"], policy=policy, current=current, draft=pr["draft"],
                   metadata=digest([pr["title"], pr["body"] or ""]),
                   profile=classify(base, head) if current else "stale",
