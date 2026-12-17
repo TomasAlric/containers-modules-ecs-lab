@@ -62,7 +62,7 @@ def api(*args):
     return json.loads(run("aws",*args,"--region",workload_region(),"--output","json"))
 
 def tf(*args):
-    return run("terraform",*args)
+    return run("terraform",*args,cwd=CWD)
 
 def status(region=None):
     args=("ecs","describe-clusters","--clusters",NAME,"--include","TAGS","SETTINGS")
