@@ -8,6 +8,10 @@ O wrapper gerencia as tags de propriedade e `Product = "Containers Products"`. E
 
 ## Resultados e decisões
 
+- [Homologação integrada e checkpoints](Homologacao-Integrada-ECS.md)
+- [Runbook de release e isolamento](docs/operacao-release-ecs.md)
+- [Certificação AWS pré-merge, impacto de contratos e custo do preview](Certificacao-ECS-Infraestrutura.md)
+- [Medição anterior à autorização das candidatas](https://github.com/TomasAlric/containers-modules-ecs-lab/blob/ffe3a91235287b75904d9d1110582cf8231e9176/Certificacao-Pre-Merge-ECS.md)
 - [Homologação ECS, evidências e tempos](docs/certificacao-ecs.md)
 - [Operação, interrupção e recuperação](docs/recuperacao.md)
 - [Arquitetura e decisões da V2](docs/adocao.md)

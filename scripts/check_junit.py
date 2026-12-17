@@ -9,6 +9,7 @@ SUITES = {
     "interaction": ("tests/interaction.tftest.hcl", "increase_weight reduce_ceiling together"),
     "local": ("tests/contracts.tftest.hcl", "valid_midnight invalid_start_hour invalid_end_hour invalid_minute invalid_day weight_requires_spot weight_upper_bound weight_max_valid baseline isolated upgrade"),
     "wrapper": ("tests/cluster.tftest.hcl", "baseline spot_opt_in invalid_name apply_and_read_mock"),
+    "override": ("fixtures/override/outputs.tftest.hcl", "one_provider providers_in_order"),
     "dynamic": ("tests/contract.tftest.hcl", "candidate_source"),
 }
 
@@ -38,7 +39,7 @@ def validate(kind, path):
 
 if __name__ == "__main__":
     if len(sys.argv) != 3 or sys.argv[1] not in SUITES:
-        sys.exit("Uso: python3 check_junit.py local|wrapper|dynamic|interaction arquivo.xml")
+        sys.exit("Uso: python3 check_junit.py local|wrapper|dynamic|interaction|override arquivo.xml")
     try:
         count = validate(sys.argv[1], Path(sys.argv[2]))
     except (ET.ParseError, OSError, ValueError) as error:
