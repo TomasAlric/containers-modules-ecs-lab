@@ -197,6 +197,28 @@ def has_unknown(value):
     if isinstance(value,list): return any(map(has_unknown,value))
     return value is True
 
+def plan_check_passes(row, phase):
+    if row.get("status") == "pass":
+        return True
+
+    # Destroy can omit variable validation for a detached module. Its
+    # checkout is verified before planning, and state, ownership and allowed
+    # delete addresses are checked independently. Root provider inputs must
+    # still pass, as must all checks with evaluated instances.
+    address = row.get("address") or {}
+    if (phase != "delete" or row.get("status") != "unknown" or
+            address.get("kind") != "var" or row.get("instances", []) != []):
+        return False
+    name = address.get("name")
+    module = address.get("module")
+    display = address.get("to_display")
+    if module is None:
+        return name == "wrapper_sha" and display == "var.wrapper_sha"
+    return (module == "module.ecs" and isinstance(name, str)
+            and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", name) is not None
+            and display == f"module.ecs.var.{name}")
+
+
 def complete_plan(plan,phase):
     require(phase in {"create","upgrade","spot","delete","noop","output","compatible"},"Fase inválida")
     require(plan.get("complete") is True and plan.get("errored") is False
@@ -206,7 +228,7 @@ def complete_plan(plan,phase):
     require(not plan.get("resource_drift") and not plan.get("deferred_changes"),"Drift ou ações adiadas")
     require(not plan.get("action_invocations"),"Ação adicional não permitida")
     require(isinstance(plan.get("resource_changes"),list)
-            and all(row.get("status")=="pass" for row in plan.get("checks", [])),
+            and all(plan_check_passes(row, phase) for row in plan.get("checks", [])),
             "Validação ou inventário do plano inconclusivo")
 
 
