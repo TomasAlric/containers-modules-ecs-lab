@@ -57,6 +57,8 @@ jobs:
           python3 -B scripts/pr/test_evidence.py
           node scripts/pr/test_preview.cjs
           node scripts/experiments/sequence.cjs
+          node --test scripts/release/test-management.cjs
+          node "$KIT_ROOT/release/tests/recovery.cjs"
   legacy-validation:
     if: >-
       github.repository_id == '1498701422' && (github.event_name == 'workflow_dispatch' ||
