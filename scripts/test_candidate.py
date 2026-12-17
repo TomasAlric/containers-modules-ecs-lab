@@ -145,6 +145,27 @@ class TestCandidate(unittest.TestCase):
                     review.authorized()
             exact.assert_called_once_with(sha)
 
+    def test_weighted_cycle_uses_the_temporary_terraform_workspace(self):
+        original = c.CWD
+        revision = "a" * 40
+
+        def check_working_directory(sha, select, authenticate):
+            self.assertEqual(sha, revision)
+            self.assertNotEqual(c.CWD, original)
+            self.assertTrue((c.CWD / "weight_override.tf").is_file())
+            self.assertTrue((c.CWD / "variables.tf").is_file())
+            c.tf("version")
+            self.assertEqual(process.call_args.kwargs["cwd"], c.CWD)
+            self.assertEqual(process.call_args.kwargs["env"]["TF_VAR_fargate_weight"], "2")
+            return {"cleanup": True}
+
+        with patch.dict(c.os.environ), patch.object(c.subprocess, "run") as process, \
+                patch.object(c, "fresh_cycle", side_effect=check_working_directory):
+            process.return_value.returncode = 0
+            process.return_value.stdout = ""
+            self.assertEqual(c.weighted_cycle(revision, lambda: None), {"cleanup": True, "weight": 2})
+        self.assertEqual(c.CWD, original)
+
     def test_terraform_subprocess_does_not_inherit_github_identity(self):
         env=dict(GH_TOKEN="fixture",GITHUB_TOKEN="fixture",ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture",
                  ACTIONS_ID_TOKEN_REQUEST_URL="fixture",AWS_SESSION_TOKEN="fixture")
