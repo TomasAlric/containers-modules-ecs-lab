@@ -48,8 +48,8 @@ jobs:
       APPROVED_TREE: ${{ inputs.tree }}
       APPROVED_SCENARIO: ${{ inputs.scenario }}
       LAB_WORKLOAD_REGION: us-east-1
-      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
-      KIT_REVISION: 8cd5ac756453ac30c5988d1f55301d4246ed5d2f
+      KIT_REPOSITORY: TomasAlric/containers-terraform-certification
+      KIT_REVISION: a52ced224fd958eb352626ed42af4313c945d36e
       CHECKPOINT_DISABLE: '1'
       AWS_EC2_METADATA_DISABLED: 'true'
       TF_IN_AUTOMATION: 'true'

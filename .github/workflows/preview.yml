@@ -29,8 +29,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
-      KIT_REVISION: 8cd5ac756453ac30c5988d1f55301d4246ed5d2f
+      KIT_REPOSITORY: TomasAlric/containers-terraform-certification
+      KIT_REVISION: a52ced224fd958eb352626ed42af4313c945d36e
     steps:
       # Never check out the PR or run anything from its tree.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -44,7 +44,7 @@ jobs:
           git -C "$RUNNER_TEMP/kit-source" fetch -q --depth=1 "https://github.com/$KIT_REPOSITORY.git" "$KIT_REVISION"
           test "$(git -C "$RUNNER_TEMP/kit-source" rev-parse FETCH_HEAD)" = "$KIT_REVISION"
           git -C "$RUNNER_TEMP/kit-source" archive FETCH_HEAD kit/release | tar -x -C "$RUNNER_TEMP"
-          npm ci --prefix "$RUNNER_TEMP/kit/release" --ignore-scripts --no-fund --no-audit
+          (cd "$RUNNER_TEMP/kit/release" && npm ci --ignore-scripts --no-fund --no-audit)
       - name: Install pinned HCL reader
         run: |
           python3 -m venv "$RUNNER_TEMP/preview-env"

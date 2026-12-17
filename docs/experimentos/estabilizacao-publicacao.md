@@ -27,3 +27,7 @@ flowchart TD
 ```
 
 A fixture do laboratório reconstrói o Release PR acumulado e confirma que o detector pós-merge entrega o mesmo artefato lógico do autorizador C4. A fixture central cobre os estados e a suite de recuperação executa o writer contra Git e API locais, inclusive com falhas parciais injetadas. Para publicação automática futura, a menor mudança é conectar o resultado verificado de C4 do evento protegido ao mesmo writer, sob ativação revisada do módulo. Essa conexão não foi ativada no laboratório. Nenhum teste AWS anterior precisou ser repetido nesta rodada.
+
+## Dependência da central
+
+O laboratório fixa a central Containers Products em `a52ced224fd958eb352626ed42af4313c945d36e` para preview, certificação e publicação supervisionada. O carregador confere o commit remoto antes de importar o kit. A instalação limpa passou na matriz hospedada da central. [Evidências da central](https://github.com/TomasAlric/containers-terraform-certification/blob/a52ced224fd958eb352626ed42af4313c945d36e/docs/certification-evidence.md)
