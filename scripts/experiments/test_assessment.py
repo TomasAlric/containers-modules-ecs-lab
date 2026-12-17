@@ -44,6 +44,18 @@ class Assessment(unittest.TestCase):
         self.assertEqual(interface(joint())["variable.fargate_weight"]["default"],1)
         print("Contract deltas",run,build)
 
+    def test_credentialed_hcl_disallows_files_and_provider_functions(self):
+        for expression in ('file("secret")', '"${file("secret")}"', 'provider::example::read()',
+                           '<<EOT\n${file("secret")}\nEOT\n',
+                           '<<-EOT\n${file("secret")}\nEOT\n'):
+            with self.subTest(expression=expression), self.assertRaises(RuntimeError):
+                review.checked_hcl('output "sample" { value = ' + expression + '}')
+        with self.assertRaises(RuntimeError):
+            review.checked_hcl('output "sample" { value = "test" sensitive = true }')
+        for revision in (STABLE,RUN,BUILD):
+            review.approved_hcl(revision)
+        self.assertTrue(review.checked_hcl('output "sample" { value = join("-", ["plain", "output"]) }'))
+
     def test_scope_is_not_authorization(self):
         self.assertEqual(review.classify(BASE,joint()),"unreviewed")
         self.assertEqual(review.classify(BASE,DOCS),"docs")

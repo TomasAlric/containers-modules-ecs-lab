@@ -145,6 +145,23 @@ class TestCandidate(unittest.TestCase):
                     review.authorized()
             exact.assert_called_once_with(sha)
 
+    def test_terraform_subprocess_does_not_inherit_github_identity(self):
+        env=dict(GH_TOKEN="fixture",GITHUB_TOKEN="fixture",ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture",
+                 ACTIONS_ID_TOKEN_REQUEST_URL="fixture",AWS_SESSION_TOKEN="fixture")
+        with patch.dict(c.os.environ,env), patch.object(c.subprocess,"run") as run:
+            run.return_value.returncode=0
+            run.return_value.stdout=""
+            c.tf("version")
+            actual=run.call_args.kwargs["env"]
+            self.assertEqual(set(env)&actual.keys(),{"AWS_SESSION_TOKEN"})
+
+    def test_provider_and_type_mismatch_are_not_safe(self):
+        for key,value in (("type","aws_ecs_service"),("provider_name","example.invalid/unknown/provider")):
+            p=compatible("noop")
+            p["resource_changes"][0][key]=value
+            with self.assertRaisesRegex(SystemExit,"Tipo ou provider"):
+                c.check_plan(p,"compatible")
+
     def test_other_region_must_be_empty_before_provisioning(self):
         with patch.object(c,"inventory",return_value=set()), patch.object(c,"status",side_effect=[None,None]):
             c.available()
@@ -158,6 +175,35 @@ class TestCandidate(unittest.TestCase):
         with patch.dict(c.os.environ,LAB_WORKLOAD_REGION="us-east-1"):
             with self.assertRaisesRegex(SystemExit,"Região do state"):
                 c.check_plan(deleted,"delete",c.MANAGED)
+
+    def test_certificate_after_cleanup_and_current_ticket_only(self):
+        sha,base,tree="a"*40,"b"*40,"c"*40
+        s=dict(number=21,scope="release",head=sha,base=base,tree=tree,merge="f"*40,stable="d"*40,policy="e"*40,
+               release_metadata="1"*64,ticket="2"*64,ci={"id":123,"attempt":1})
+        cycle={"cleanup":True}
+        with tempfile.TemporaryDirectory() as tmp:
+            env=dict(RUNNER_TEMP=tmp,GITHUB_RUN_ATTEMPT="1",GITHUB_RUN_ID="555",APPROVED_SCENARIO="standard")
+            result=Path(tmp)/"ecs-evidence.json"
+            with patch.dict(c.os.environ,env), patch.object(review,"authorized",return_value=s), \
+                    patch.object(c,"fresh_cycle",return_value=cycle), \
+                    patch.object(c,"upgrade_cycle",side_effect=RuntimeError("cleanup failed")):
+                with self.assertRaisesRegex(RuntimeError,"cleanup failed"):
+                    c.candidate()
+                self.assertFalse(result.exists())
+            with patch.dict(c.os.environ,env), patch.object(review,"authorized",side_effect=[s,{**s,"ticket":"stale"}]), \
+                    patch.object(c,"fresh_cycle",return_value=cycle),patch.object(c,"upgrade_cycle",return_value=cycle):
+                with self.assertRaisesRegex(SystemExit,"Proposta mudou"):
+                    c.candidate()
+                self.assertFalse(result.exists())
+            with patch.dict(c.os.environ,env), patch.object(review,"authorized",return_value=s), \
+                    patch.object(c,"fresh_cycle",return_value=cycle), patch.object(c,"upgrade_cycle",return_value=cycle), \
+                    patch.object(c,"tf",return_value='{"terraform_version":"1.17.3"}'):
+                c.candidate()
+            record=c.json.loads(result.read_bytes())
+            self.assertEqual((record["pr"],record["head"],record["kind"],record["metadata"]),
+                             (21,sha,"release",s["release_metadata"]))
+            self.assertTrue(record["scenarios"]["brownfield"]["cleanup"])
+            self.assertNotIn("serial",record)
 
     def test_cleanup_survives_failure(self):
         reviewed = dict(head="head", stable="stable")

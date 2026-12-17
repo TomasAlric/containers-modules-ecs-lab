@@ -57,13 +57,32 @@ def metadata(pr):
     return hashlib.sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
 
 
+def checked_hcl(source):
+    import hcl2
+    try:
+        syntax = hcl2.parses(source)
+        hcl = hcl2.loads(source)
+    except Exception:
+        # Parser diagnostics can contain the supplied source text.
+        raise RuntimeError("HCL fora da sintaxe revisada") from None
+    for node in ("provider_function_call","heredoc_template","heredoc_template_trim"):
+        ensure(not any(syntax.find_data(node)), "Expressão HCL fora do escopo")
+    functions = {str(call.children[0].children[0]) for call in syntax.find_data("function_call")}
+    pure = {"can","try","regex","floor","sort","flatten","values","tolist","toset","merge","trimspace",
+            "length","map","alltrue","join","lower","upper","keys","lookup","contains","concat","format","tonumber","tostring"}
+    ensure(functions <= pure,"Função HCL fora do escopo")
+    ensure(hcl.keys() <= {"variable", "locals", "module", "output"}, "Bloco HCL fora do escopo")
+    for outputs in hcl.get("output",[]):
+        ensure(all(attrs.get("sensitive",False) is False and attrs.get("ephemeral",False) is False
+                   for attrs in outputs.values()), "Output sensível ou ephemeral requer revisão")
+    return hcl
+
+
 def approved_hcl(head):
     """Independent scope check, before init or obtaining OIDC credentials."""
-    import hcl2
     mode, kind, _ = git("ls-tree", head, "--", "main.tf").split()[:3]
     ensure((mode, kind) == ("100644", "blob"), "Wrapper precisa ser um arquivo normal")
-    hcl = hcl2.loads(git("show", head + ":main.tf"))
-    ensure(hcl.keys() <= {"variable", "locals", "module", "output"}, "Bloco HCL fora do escopo")
+    hcl = checked_hcl(git("show", head + ":main.tf"))
     pinned = {
         "source": "terraform-aws-modules/ecs/aws//modules/cluster",
         "version": "7.9.0",

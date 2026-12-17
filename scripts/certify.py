@@ -10,6 +10,18 @@ CLUSTER=ADDR+"aws_ecs_cluster.this[0]"
 CAPACITY=ADDR+"aws_ecs_cluster_capacity_providers.this[0]"
 SLEEP=ADDR+"time_sleep.this[0]"
 MANAGED={CLUSTER,CAPACITY,SLEEP}
+PROVIDERS={
+    CLUSTER:("aws_ecs_cluster","registry.terraform.io/hashicorp/aws"),
+    CAPACITY:("aws_ecs_cluster_capacity_providers","registry.terraform.io/hashicorp/aws"),
+    SLEEP:("time_sleep","registry.terraform.io/hashicorp/time"),
+}
+DATA_TYPES={"aws_region","aws_partition","aws_caller_identity","aws_iam_policy_document"}
+TF_ENV={
+    "PATH","HOME","TMPDIR","LANG","LC_ALL","TF_IN_AUTOMATION","CHECKPOINT_DISABLE",
+    "TF_VAR_lab_account_id","TF_VAR_name","TF_VAR_region","TF_VAR_include_spot","TF_VAR_fargate_weight",
+    "TF_VAR_wrapper_sha","AWS_REGION","AWS_DEFAULT_REGION","AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN","AWS_EC2_METADATA_DISABLED",
+}
 WRAPPER_URL=f"https://github.com/{REPO}.git"
 UPSTREAM_URL="https://github.com/terraform-aws-modules/terraform-aws-ecs"
 UPSTREAM_SHA="19e7a5dec5a2f5d052c7896654c9fd512e4ea0c8"
@@ -35,7 +47,11 @@ def owner_tags(name):
     return {"ManagedBy":"ContainersProductsLab","LabRun":name}
 
 def run(*cmd,cwd=CWD,codes=(0,)):
-    p=subprocess.run(cmd,cwd=cwd,capture_output=True,text=True)
+    opts={}
+    if cmd[0]=="terraform":
+        opts["env"]={k:v for k,v in os.environ.items() if k in TF_ENV}
+        opts["env"]["GIT_TERMINAL_PROMPT"]="0"
+    p=subprocess.run(cmd,cwd=cwd,capture_output=True,text=True,**opts)
     if p.returncode not in codes:
         # Do not emit Terraform state, plans or API output on public runners.
         code=re.search(r'AccessDenied(?:Exception)?|InvalidClientTokenId|ResourceNotFoundException|ExpiredToken|Error acquiring the state lock|NoSuchBucket|Forbidden|InvalidParameterException|ClusterNotFoundException|ClientException|BucketRegionError|UnsupportedOperationException|InvalidConfigurationException|not authorized to perform: [\w:]+',p.stderr)
@@ -224,9 +240,13 @@ def check_plan(plan,phase,owned=None):
             require(action==["no-op"] and not has_unknown(change.get("after_unknown")),
                     "A revisão compatível não pode alterar infraestrutura")
         if r["mode"]=="data":
-            require(action in [["read"],["no-op"]],"Operação de leitura inesperada")
+            require(action in [["read"],["no-op"]] and a.startswith(ADDR+"data.")
+                    and r.get("type") in DATA_TYPES
+                    and r.get("provider_name")=="registry.terraform.io/hashicorp/aws",
+                    "Operação de leitura inesperada")
             continue
         require(r["mode"]=="managed" and a in MANAGED and a not in seen,"Endereço não autorizado")
+        require((r.get("type"),r.get("provider_name"))==PROVIDERS[a],"Tipo ou provider divergente")
         seen.add(a)
         require(not r.get("previous_address") and not r.get("deposed") and change.get("importing") is None
                 and not change.get("generated_config"),"Migração requer revisão")
@@ -477,8 +497,8 @@ def weighted_cycle(head,authenticate):
             CWD=Path(temporary)
             for name in ("main.tf",".terraform.lock.hcl"):
                 shutil.copyfile(original/name,CWD/name)
-            overlay=ROOT/"examples/consumer-weighted/weight_override.tf"
-            shutil.copyfile(overlay,CWD/overlay.name)
+            for name in ("variables.tf","weight_override.tf"):
+                shutil.copyfile(ROOT/"examples/consumer-weighted"/name,CWD/name)
             os.environ["TF_VAR_fargate_weight"]=str(NONDEFAULT_WEIGHT)
             result=fresh_cycle(head,lambda sha:select(sha,False),authenticate)
             return dict(result,weight=NONDEFAULT_WEIGHT)
