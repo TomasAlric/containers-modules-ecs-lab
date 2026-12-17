@@ -46,7 +46,7 @@ flowchart TD
   U --> T
 ```
 
-O primeiro CI em Terraform 1.6.6 descobriu a suíte moderna durante o init e recusou o bloco `mock_provider`. O reteste isola a descoberta de testes e valida o wrapper com a configuração e o lock originais. [PR técnico e checks](https://github.com/TomasAlric/containers-modules-ecs-lab/pull/14/checks) · [Tentativa inicial](https://github.com/TomasAlric/containers-modules-ecs-lab/actions/runs/50045081348).
+O primeiro CI em Terraform 1.6.6 descobriu a suíte moderna durante o init e recusou o bloco `mock_provider`. O reteste isola a descoberta de testes e valida o wrapper com a configuração e o lock originais. A matriz também passou a usar o mesmo loader do writer, que fornece o repositório e a revisão exigidos pelo kit no runner hospedado. [PR técnico e checks](https://github.com/TomasAlric/containers-modules-ecs-lab/pull/14/checks) · [Tentativa inicial](https://github.com/TomasAlric/containers-modules-ecs-lab/actions/runs/50045081348).
 
 ## Contrato e comentário
 

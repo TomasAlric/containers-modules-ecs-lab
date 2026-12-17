@@ -13,8 +13,6 @@ jobs:
       github.event.pull_request.head.repo.id == 1498701422)
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,12 +29,8 @@ jobs:
             35b0fb32fb29c93a8647e939ad3f40259d630e4a \
             8c95278ef48c38374f143aec65d16d239001f372 \
             refs/tags/v1.0.0:refs/tags/v1.0.0
-          git init -q "$RUNNER_TEMP/kit-source"
-          git -C "$RUNNER_TEMP/kit-source" fetch -q --depth=1 \
-            https://github.com/TomasAlric/terraform-module-release-please-poc.git "$KIT_REVISION"
-          test "$(git -C "$RUNNER_TEMP/kit-source" rev-parse FETCH_HEAD)" = "$KIT_REVISION"
-          git -C "$RUNNER_TEMP/kit-source" archive FETCH_HEAD kit/release | tar -x -C "$RUNNER_TEMP"
-          npm ci --prefix "$RUNNER_TEMP/kit/release" --ignore-scripts --no-fund --no-audit
+      - name: Load exact shared Release Please kit
+        run: bash scripts/release/load-kit.sh
       - name: Check contracts, consumer compatibility and evidence without credentials
         env:
           CHECKPOINT_DISABLE: '1'
@@ -45,7 +39,6 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ecs-tests"
           source "$RUNNER_TEMP/ecs-tests/bin/activate"
           pip install --disable-pip-version-check --only-binary=:all: -r scripts/experiments/requirements.txt
-          export KIT_ROOT="$RUNNER_TEMP/kit"
           terraform init -backend=false -input=false -lockfile=readonly
           terraform test -test-directory=fixtures/override -run-parallelism=2 -junit-xml="$RUNNER_TEMP/override.xml"
           python3 -B scripts/check_junit.py override "$RUNNER_TEMP/override.xml"
