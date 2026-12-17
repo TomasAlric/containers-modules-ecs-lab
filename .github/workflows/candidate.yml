@@ -3,6 +3,16 @@ run-name: ECS pr-${{ inputs.pr }} ${{ inputs.ticket }}
 on:
   workflow_dispatch:
     inputs:
+      tree:
+        description: Árvore Git completa revisada e autorizada pelo owner
+        type: string
+        required: true
+      scenario:
+        description: Cobertura explicitamente autorizada para a candidata
+        type: choice
+        options: [standard, nondefault]
+        default: standard
+        required: true
       pr:
         description: Número do PR revisado
         type: string
@@ -35,6 +45,11 @@ jobs:
       PR_NUMBER: ${{ inputs.pr }}
       APPROVED_HEAD: ${{ inputs.head }}
       APPROVED_TICKET: ${{ inputs.ticket }}
+      APPROVED_TREE: ${{ inputs.tree }}
+      APPROVED_SCENARIO: ${{ inputs.scenario }}
+      LAB_WORKLOAD_REGION: us-east-1
+      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
+      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
       CHECKPOINT_DISABLE: '1'
       AWS_EC2_METADATA_DISABLED: 'true'
       TF_IN_AUTOMATION: 'true'
@@ -44,7 +59,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Conferir autorização e blobs antes de obter a sessão AWS
+      - name: Preparar parser HCL fixado e resolvedor da versão estável
+        run: |
+          python3 -m venv "$RUNNER_TEMP/hcl"
+          "$RUNNER_TEMP/hcl/bin/pip" install --disable-pip-version-check -r scripts/experiments/requirements.txt
+          echo "$RUNNER_TEMP/hcl/bin" >> "$GITHUB_PATH"
+          bash scripts/release/load-kit.sh
+      - name: Conferir autorização e árvore antes de obter a sessão AWS
         run: python3 -B scripts/pr/review.py
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,7 +77,7 @@ jobs:
         with:
           role-to-assume: arn:aws:iam::${{ secrets.LAB_AWS_ACCOUNT }}:role/ContainersModulesEcsLab-1498701422
           role-session-name: ecs-lab-${{ github.run_id }}
-          aws-region: sa-east-1
+          aws-region: us-east-1
           allowed-account-ids: ${{ secrets.LAB_AWS_ACCOUNT }}
           mask-aws-account-id: true
           role-duration-seconds: 1800
@@ -67,3 +88,10 @@ jobs:
           LAB_AWS_ACCOUNT: ${{ secrets.LAB_AWS_ACCOUNT }}
           LAB_STATE_BUCKET: ${{ secrets.LAB_STATE_BUCKET }}
         run: python3 -B scripts/certify.py
+      - name: Arquivar somente a evidência sanitizada da tentativa aprovada
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f
+        with:
+          name: ecs-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ecs-evidence.json
+          if-no-files-found: error
+          retention-days: 14

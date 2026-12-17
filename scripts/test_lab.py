@@ -25,10 +25,12 @@ def plan(phase):
         if phase=="spot" and addr==c.CAPACITY:
             after["capacity_providers"]=["FARGATE","FARGATE_SPOT"]
             action="update"
-        rows.append(dict(address=addr,mode="managed",change=dict(actions=[action],before=before,after=after)))
+        kind,provider=c.PROVIDERS[addr]
+        rows.append(dict(address=addr,mode="managed",type=kind,provider_name=provider,
+                         change=dict(actions=[action],before=before,after=after)))
     return dict(complete=True,applyable=True,errored=False,resource_changes=rows)
 
-@patch.dict(c.os.environ,EXPECTED_ARN=ARN,AWS_REGION=b.REGION,AWS_DEFAULT_REGION=b.REGION)
+@patch.dict(c.os.environ,EXPECTED_ARN=ARN,AWS_REGION=b.REGION,AWS_DEFAULT_REGION=b.REGION,LAB_WORKLOAD_REGION=b.REGION)
 class TestLab(unittest.TestCase):
     def test_pre_apply_guards(self):
         for fault in ("stale_main", "changed_plan", "none"):

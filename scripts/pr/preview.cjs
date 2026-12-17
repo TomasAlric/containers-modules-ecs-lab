@@ -1,90 +1,152 @@
-// Presentation for an informational AWS pilot. This never issues a release certificate.
+
+'use strict';
+
+// Read trusted workflow metadata and summaries. Release gates live outside this renderer.
 const {execFileSync} = require('node:child_process');
 const path = require('node:path');
+const {contractSummary, proofApplies, upgradeSummary} = require('./summary.cjs');
 const kit = file => require(path.join(process.env.KIT_ROOT, 'release', file + '.cjs'));
 const {contextAt, requireThat, metadata} = kit('context');
 const {resolveStableBaseline} = kit('baseline');
 const {forecast} = kit('preview');
 const {buildCandidate} = kit('engine');
 const {render, upsert} = kit('compact-comment');
-const snapshot = number => JSON.parse(execFileSync('python3',
-  ['-B','scripts/pr/review.py',String(number)],{encoding:'utf8'}));
-const effect = {
-  run: 'tags · rejeita chaves vazias ou só com espaços. Corrija essas chaves se existirem. O consumidor padrão não precisa de edição.',
-  build: 'fargate_weight · novo input opcional e output, padrão 1. O consumidor padrão mantém os inputs.',
-  docs: 'Só documentação. HCL do consumidor e do módulo inalterados.',
-  stale: 'A base ou a proposta mudou. Atualize a branch e confira a nova execução.',
-  unreviewed: 'Diferença fora dos perfis revisados. Revisar o contrato e os efeitos antes de liberar AWS.',
-};
+
+function json(script, args, timeout, env=process.env) {
+  return JSON.parse(execFileSync('python3', ['-B', path.join(__dirname, script), ...args.map(String)], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout, env,
+    maxBuffer: 256 * 1024,
+  }));
+}
+
+const snapshot = number => json('review.py', [number], 90000);
+function declarations(s) {
+  if (!s.current) return {status: 'review'};
+  try {
+    return json('contract_delta.py', [s.stable, s.tree], 6000, {
+      PATH: process.env.PATH, LANG: 'C.UTF-8', GIT_CONFIG_NOSYSTEM: '1',
+    });
+  } catch {
+    return {status: 'review'};
+  }
+}
+
 function aws(ctx, s) {
   const prefix = 'ECS pr-' + s.number + ' ';
   const list = ctx.repoApi('actions/workflows/candidate.yml/runs?event=workflow_dispatch&branch=main&per_page=100')
     .workflow_runs.filter(x => x.display_title.startsWith(prefix) && x.head_repository?.id === 1498701422 &&
-      x.actor.id === 82914085 && x.event === 'workflow_dispatch' && x.head_branch === 'main')
+      x.actor?.id === 82914085 && x.event === 'workflow_dispatch' && x.head_branch === 'main')
     .sort((a,b)=>b.id-a.id);
   const r = list[0];
   if (!r) return {state:'absent'};
-  if (r.display_title !== prefix+s.ticket || r.head_sha !== s.base || r.run_attempt !== 1)
+  if (r.workflow_id !== 456182753 || r.display_title !== prefix+s.ticket || r.head_sha !== s.base || r.run_attempt !== 1)
     return {state:'invalid'};
   const result = {id:r.id, state:r.conclusion || 'pending'};
-  if (result.state === 'success') {
-    const jobs = ctx.repoApi('actions/runs/'+r.id+'/attempts/1/jobs').jobs;
-    if (jobs.length !== 1 || jobs[0].name !== 'ecs' || jobs[0].conclusion !== 'success' ||
-        !jobs[0].steps.some(x => x.name === 'Validar conta, plano, cluster e limpeza' && x.conclusion === 'success'))
-      result.state = 'missing';
+  if (result.state !== 'success') return result;
+  const jobs = ctx.repoApi('actions/runs/'+r.id+'/attempts/1/jobs').jobs;
+  if (jobs.length !== 1 || jobs[0].name !== 'ecs' || jobs[0].conclusion !== 'success' ||
+      !jobs[0].steps.some(x => x.name === 'Validar conta, plano, cluster e limpeza' && x.conclusion === 'success')) {
+    return {...result, state:'missing'};
   }
-  return result;
+  const seconds=(Date.parse(jobs[0].completed_at)-Date.parse(jobs[0].started_at))/1000;
+  const files = ctx.repoApi('actions/runs/'+r.id+'/artifacts').artifacts.filter(a =>
+    a.name === 'ecs-evidence-'+r.id+'-1' && !a.expired &&
+    Number.isSafeInteger(a.id) && a.size_in_bytes <= 65536 && /^sha256:[a-f0-9]{64}$/.test(a.digest));
+  if (!Number.isFinite(seconds) || seconds < 0 || files.length !== 1) return {...result, state:'missing'};
+  return {...result, job:jobs[0].id, seconds, artifact:files[0].id, digest:files[0].digest};
 }
-const status = {failure:'falhou',cancelled:'cancelado',pending:'em execução',missing:'sem evidência',
-  incomplete:'evidência incompleta',stale:'invalidado',skipped:'ignorado',success:'passou'};
-function body(ctx,s,view,live) {
+
+function observe(live, s) {
+  if (live.state !== 'success') return live;
+  try {
+    const proof = json('evidence.py', [live.artifact, live.digest], 22000);
+    if (proofApplies(proof, s, live)) return {...live, proof};
+  } catch {
+    // The Actions conclusion alone is insufficient for the summary.
+  }
+  return {...live, state:'incomplete'};
+}
+
+const status = {failure:'falhou', cancelled:'cancelado', pending:'em execução', missing:'sem evidência',
+  incomplete:'evidência incompleta', stale:'invalidado', skipped:'ignorado', success:'passou'};
+
+function body(ctx, s, view, live, contract={status:'review'}) {
   const ci = s.ci;
-  const eligible = ['run','build'].includes(s.profile) && s.current && !s.draft;
-  const passed = eligible && ci.status === 'success' && live.state === 'success';
+  const docs = s.profile === 'docs';
+  const passed = !docs && s.current && !s.draft && ci.status === 'success' &&
+    live.state === 'success' && proofApplies(live.proof, s, live);
+  const {lines: details, review} = contractSummary(contract);
   let action;
   if (!s.current) action = '⚠️ Evidência invalidada. Revalidar a proposta atual.';
   else if (ci.status === 'failure') action = '❌ Contratos falharam. Corrija o primeiro erro no CI.';
   else if (ci.status !== 'success') action = '⏳ Conferir contratos · ' + (status[ci.status] || 'sem confirmação');
-  else if (s.profile === 'docs') action = '📄 Revisar documentação. AWS não aplicável.';
-  else if (!eligible) action = '⚠️ Revisão de escopo pendente. AWS bloqueada.';
-  else if (live.state === 'invalid') action = '⚠️ AWS invalidada. Revisar e autorizar novamente.';
-  else if (passed) action = '✅ Piloto AWS concluído. Revisar a inclusão no lote.';
-  else if (live.state === 'absent') action = '⏳ Owner · revisar e autorizar o SHA para AWS.';
+  else if (docs) action = '📄 Revisar documentação. AWS não aplicável.';
+  else if (s.draft) action = '⏳ Concluir revisão do rascunho.';
+  else if (live.state === 'invalid') action = '⚠️ AWS invalidada. Revisar a nova proposta e autorizar novamente.';
+  else if (passed) action = review ? '⚠️ Ciclo AWS concluído. Revisar a compatibilidade do contrato antes da seleção.'
+    : '✅ Ciclo AWS concluído. Revisar a cobertura e decidir a seleção ou publicação.';
+  else if (live.state === 'absent') action = '⏳ Owner · revisar o conteúdo e autorizar o SHA quando AWS for aplicável.';
   else if (live.state === 'pending') action = '⏳ Aguardar certificação na AWS.';
   else action = '⚠️ AWS · '+(status[live.state]||'sem confirmação')+'. Conferir execução e inventário.';
   const version = x => x.increment === 'NONE' ? 'NONE' : x.increment + ' ' + x.tag;
   const headings = render(ctx,null,'PENDENTE').split('\n').slice(0,2);
-  const lines = [...headings,'', '**'+action+'**', '',effect[s.profile]];
+  const lines = [...headings, '', '**'+action+'**', ''];
   if (view && s.current) {
-    lines.push('', 'Estável **'+view.stable+'** · PR **'+version(view.individual)+'** · main **'+version(view.accumulated)+'**',
-      'Previsão após este PR · '+version(view.combined));
+    lines.push('Estável **'+view.stable+'** · PR **'+version(view.individual)+'** · main **'+version(view.accumulated)+'**');
+    if (view.combined.tag !== view.individual.tag) lines.push('Com o PR · '+version(view.combined));
     if (view.breaking.individual.length || view.breaking.accumulated.length)
       lines.push('⚠️ Quebra declarada. Revisar migração.');
   } else lines.push('Previsão indisponível para a revisão atual.');
+  lines.push('', ...details);
+  if (!docs && review) lines.push('Compatibilidade · conferir alterações com os consumidores afetados.');
+  if (passed) lines.push('Consumidor exercitado · configuração Brownfield preservada.');
   lines.push('', 'Contratos · '+(status[ci.status]||'sem confirmação') +
-    (ci.status === 'success' ? ' · 19 casos Terraform, AWS e Time simulados' : ''));
+    (ci.status === 'success' ? ' · JUnit obrigatório verificado no CI sem AWS' : ''));
+
+  const proof = live.proof;
   if (passed) {
-    lines.push(s.profile === 'build' ? 'Upgrade · somente output fargate_weight = 1. Sem operações na infraestrutura.' :
-      'Upgrade · no-op confirmado, sem apply do plano vazio.',
-      'Greenfield e Brownfield passaram. Sem substituição ou exclusão no upgrade. Identidade, idempotência e limpeza confirmadas.');
-  } else if (s.profile === 'docs') {
+    const {greenfield, brownfield, nondefault} = proof.scenarios;
+    lines.push(
+      'Greenfield e Brownfield · passaram em '+proof.region+'. Identidades 3/3 preservadas.',
+      ...upgradeSummary(brownfield.upgrade),
+      'Cleanup · confirmado para os ciclos executados.',
+      nondefault ? 'Greenfield adicional · estratégia conferida com peso '+nondefault.weight+'.'
+        : 'Cobertura · consumidor padrão. Não há cenário adicional de peso nesta execução.');
+  } else if (docs) {
     lines.push('Sem plano AWS. Greenfield, Brownfield e limpeza não se aplicam.');
   } else {
-    lines.push('Greenfield e Brownfield sem confirmação atual. Operações, substituições e exclusões sem prova de plano.');
-    lines.push(live.state === 'absent' ? 'Sem provisionamento nesta tentativa. Limpeza não executada.' : 'Limpeza sem confirmação para esta revisão.');
+    lines.push('Greenfield, Brownfield e operações AWS · sem evidência atual completa.',
+      live.state === 'absent' ? 'Cleanup · sem execução atual.' : 'Cleanup · sem confirmação para esta revisão.');
   }
-  lines.push('Workloads e disponibilidade não avaliados.');
+  lines.push('Cobertura de runtime · cluster vazio, sem prova de workloads.');
+
   const links=[];
   if (ci.id) links.push('[CI]('+ctx.url+'/actions/runs/'+ci.id+'/attempts/'+ci.attempt+')');
   if (live.id) links.push('[AWS]('+ctx.url+'/actions/runs/'+live.id+')');
-  if (links.length) lines.push('',links.join(' · '));
-  lines.push('', '<details><summary>Revisão, autorização e evidência</summary>', '');
+  if (links.length) lines.push('', links.join(' · '));
+  lines.push('', '<details><summary>Identidade, plano e revisão</summary>', '');
+  if (passed) lines.push(
+    '- Job AWS · '+live.seconds+' s · serial Brownfield '+proof.scenarios.brownfield.serial.join(' → '),
+    '- SHA256 do plano de upgrade · `'+proof.scenarios.brownfield.upgrade.sha256+'`',
+    '- Lockfile · `'+proof.tools.lock_sha256+'`',
+    '- Terraform '+proof.tools.terraform,
+    '- Evidência AWS '+live.artifact+' · `'+live.digest+'`');
+  if (view && s.current) lines.push('- Previsão com este PR · '+version(view.combined));
   for (const key of ['head','base','observed','merge','tree','stable','policy','metadata','ticket'])
     if (s[key]) lines.push('- '+key+' `'+s[key]+'`');
   if (ci.artifact) lines.push('- JUnit '+ci.artifact+' · `'+ci.digest+'`');
-  lines.push('- Terraform 1.17.3 · Release Please 17.6.0 · preview informativo', '', '</details>');
+  lines.push('- Release Please 17.6.0 · comentário informativo', '', '</details>');
   return lines.join('\n');
 }
+
+function unchanged(ctx,pr,result) {
+  const marker=render(ctx,null,'PENDENTE').split('\n')[0];
+  const comments=ctx.repoApi('issues/'+pr.number+'/comments?per_page=100',{paginate:true}).flat()
+    .filter(c=>c.user?.id===ctx.config.ci.comment_author_id && c.body?.startsWith(marker));
+  requireThat(comments.length<=1,'Duplicate managed comment');
+  return comments[0]?.body===result;
+}
+
 async function preview(ctx,number,stable) {
   const s = snapshot(number);
   const pr = ctx.repoApi('pulls/'+number);
@@ -92,7 +154,8 @@ async function preview(ctx,number,stable) {
   const v = s.current ? (await forecast(ctx,s.base,stable,pr)).view : null;
   if (v) v.stable=stable.tag;
   const live=aws(ctx,s);
-  const result=body(ctx,s,v,live);
+  const result=body(ctx,s,v,observe(live,s),declarations(s));
+  if (unchanged(ctx,pr,result)) return 'unchanged';
   const current=snapshot(number);
   const finalPr=ctx.repoApi('pulls/'+number);
   requireThat(current.ticket === s.ticket && metadata(finalPr)===metadata(pr) &&
@@ -101,6 +164,7 @@ async function preview(ctx,number,stable) {
   upsert(ctx,finalPr,result);
   console.log('PR',number,s.profile,s.ci.status,live.state,v?.individual.increment,v?.accumulated.increment);
 }
+
 async function main() {
   const base=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
   const ctx=contextAt(base);
@@ -136,4 +200,4 @@ async function main() {
   }
 }
 if(require.main===module) main().catch(()=>{console.error('Falha no preview da base');process.exitCode=1;});
-module.exports={body,aws};
+module.exports={body,aws,observe,preview,unchanged};
