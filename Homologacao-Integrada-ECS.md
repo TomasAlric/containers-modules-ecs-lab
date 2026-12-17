@@ -46,6 +46,8 @@ flowchart TD
   U --> T
 ```
 
+O primeiro CI em Terraform 1.6.6 descobriu a suíte moderna durante o init e recusou o bloco `mock_provider`. O reteste isola a descoberta de testes e valida o wrapper com a configuração e o lock originais. [PR técnico e checks](https://github.com/TomasAlric/containers-modules-ecs-lab/pull/14/checks) · [Tentativa inicial](https://github.com/TomasAlric/containers-modules-ecs-lab/actions/runs/50045081348).
+
 ## Contrato e comentário
 
 **RUN.** A [API de tags](https://docs.aws.amazon.com/AmazonECS/latest/APIReference/API_Tag.html) define comprimento mínimo de 1 e aceita separadores Unicode no padrão. A versão anterior aceitou em mock as chaves vazias e só com espaços. O candidato atual rejeita ambas. Não foi comprovada execução AWS de um consumidor com chaves só com espaços. Em análise para C2, a opção mais estreita rejeita apenas `length(key) == 0`. A [fixture](scripts/experiments/tag_boundary.py) verificou oito casos e o plano válido encaminhou as chaves preservadas. Recomendar fix/PATCH para a variante estreita após novos checks e autorização. Manter o candidato atual exige ratificar a restrição e classificar eventual quebra conforme a compatibilidade prometida. O SHA e o título do #7 continuam sujeitos à decisão do owner.

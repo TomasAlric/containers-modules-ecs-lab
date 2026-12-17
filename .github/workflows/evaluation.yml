@@ -78,5 +78,7 @@ jobs:
           CHECKPOINT_DISABLE: '1'
           AWS_EC2_METADATA_DISABLED: 'true'
         run: |
-          terraform init -backend=false -input=false -lockfile=readonly
-          terraform validate -no-color
+          # Terraform 1.6 also discovers tests on init. Use an empty test directory for the legacy wrapper check.
+          mkdir legacy-test-directory
+          terraform init -backend=false -input=false -lockfile=readonly -test-directory=legacy-test-directory
+          terraform validate -no-color -no-tests
