@@ -47,3 +47,10 @@ O job privilegiado carrega scripts da main e o kit fixado antes de resolver cred
 ## Reprodução isolada
 
 Com o kit fixado já instalado, executar `KIT_ROOT=/caminho/para/kit node --test scripts/release/test-management.cjs`. A fixture usa branch e tags em um Git remoto bare temporário e respostas de API simuladas. Exercita ausência de proposta técnica, PATCH, atualização da mesma proposta para MINOR, CHANGELOG e manifest, exclusão do PR aberto, tentativa obsoleta, evidência inválida, contenção de replacement e delete, erro de credencial, cleanup e próximo ciclo. Para a recuperação do writer central, executar `node /caminho/para/kit/release/tests/recovery.cjs`. A fixture central injeta falha antes e depois da tag, falha ao enviar o certificado e alteração de metadados. [Teste do controlador](../scripts/release/test-management.cjs).
+
+
+### Verificação de leitura de artefatos
+
+Em uma execução autorizada de `operation=identity`, forneça o ID de um ZIP JUnit de contratos bem-sucedidos da main, ainda dentro da retenção, em `probe_artifact_id`. O preflight verifica o arquivo com o token de leitura do job. O passo protegido repete o GET com o PAT do Secrets Manager e exige que o ZIP tenha o digest publicado pelo GitHub. O modo de identidade encerra após essa leitura. [Permissões exigidas pelo GitHub](https://docs.github.com/en/rest/actions/artifacts#download-an-artifact).
+
+Se o preflight passar e a leitura do PAT falhar, o owner pode conferir o Fine-grained PAT existente nas configurações do GitHub. Caso falte a permissão de repositório Actions, selecionar Read-only e repetir o teste. Preserve as demais permissões, o escopo do repositório e o secret. A leitura bem-sucedida comprova acesso ao artefato e a tela do PAT confirma o nível configurado.

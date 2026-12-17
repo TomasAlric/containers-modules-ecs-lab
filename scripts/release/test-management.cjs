@@ -4,7 +4,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { assertRules, authorizedRelease, ensureReleaseLabels, options } = require('./manage.cjs');
+const { assertRules, authorizedRelease, ensureReleaseLabels, options, probeArtifactRead } = require('./manage.cjs');
 const { run, tokenFromResponse } = require('./secret.cjs');
 const { contextAt, metadata, sha256 } = require(join(process.env.KIT_ROOT, 'release/context.cjs'));
 const { reconcile } = require(join(process.env.KIT_ROOT, 'release/candidate.cjs'));
@@ -60,10 +60,46 @@ test('only owner dispatch can request C4 while push only reconciles', () => {
   assert.deepEqual(options({ ...env, GITHUB_EVENT_NAME: 'push' }, input), { operation: 'reconcile' });
   const dispatch = { ...env, GITHUB_EVENT_NAME: 'workflow_dispatch' };
   assert.throws(() => options(dispatch, input), /approved head/);
+  assert.deepEqual(options(dispatch, { inputs: { operation: 'identity', probe_artifact_id: '1234' } }),
+    { operation: 'identity', artifact: 1234 });
+  assert.throws(() => options(dispatch, { inputs: { operation: 'publish', probe_artifact_id: '1234' } }),
+    /only valid for identity/);
+  assert.throws(() => options(dispatch, { inputs: { operation: 'identity', probe_artifact_id: '../zip' } }),
+    /Missing approved coordinates/);
   assert.throws(() => options({ ...dispatch, GITHUB_ACTOR_ID: '9999' }, input), /fresh dispatch/);
   assert.throws(() => options({ ...dispatch, GITHUB_RUN_ATTEMPT: '2' }, input), /fresh dispatch/);
   assert.throws(() => options({ ...dispatch, GITHUB_REF: 'refs/heads/topic' }, input), /protected main/);
   assert.throws(() => options({ ...env, GITHUB_EVENT_NAME: 'pull_request' }, input), /fresh dispatch/);
+});
+
+test('identity probes a main contracts ZIP using reads only and validates integrity', () => {
+  const blob = Buffer.from('sanitized fixture archive');
+  const run = { id: 20, workflow_id: 30, event: 'push', head_sha: 'a'.repeat(40),
+    status: 'completed', conclusion: 'success', run_attempt: 1 };
+  const artifact = { id: 10, name: 'ecs-contracts-20-1', size_in_bytes: blob.length, expired: false,
+    digest: 'sha256:' + sha256(blob),
+    workflow_run: { id: 20, repository_id: ID, head_repository_id: ID, head_branch: 'main', head_sha: run.head_sha } };
+  const calls = [];
+  let bytes = blob;
+  const ctx = { config: { ci: { workflow_id: 30, artifact_prefix: 'ecs-contracts' } },
+    repoApi(route, opts) {
+      calls.push(route);
+      assert.equal(opts?.method, undefined);
+      if (route === 'actions/artifacts/10') return artifact;
+      if (route === 'actions/runs/20') return run;
+      assert.equal(route, 'actions/artifacts/10/zip');
+      assert.deepEqual(opts, { raw: true });
+      return bytes;
+    } };
+  probeArtifactRead(ctx, 10);
+  assert.deepEqual(calls, ['actions/artifacts/10', 'actions/runs/20', 'actions/artifacts/10/zip']);
+  bytes = Buffer.from('wrong bytes');
+  assert.throws(() => probeArtifactRead(ctx, 10), /expected digest/);
+  artifact.expired = true;
+  assert.throws(() => probeArtifactRead(ctx, 10), /unexpired/);
+  artifact.expired = false;
+  artifact.workflow_run.head_branch = 'feature';
+  assert.throws(() => probeArtifactRead(ctx, 10), /protected main/);
 });
 
 test('the writer initializes the two Release Please labels once', () => {
