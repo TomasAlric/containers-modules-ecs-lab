@@ -55,6 +55,21 @@ function assertRules(ctx) {
   'Main protections differ from the reviewed rules');
 }
 
+function ensureReleaseLabels(ctx) {
+  for (const [name, color] of [['autorelease: pending', 'ededed'], ['autorelease: tagged', '0e8a16']]) {
+    const lookup = () => ctx.repoApi('labels/' + encodeURIComponent(name), { missing: true });
+    if (!lookup()) {
+      try {
+        ctx.repoApi('labels', { method: 'POST', data: { name, color } });
+      } catch (error) {
+        // Recover if another legitimate writer created the same label.
+        if (!lookup()) throw error;
+      }
+    }
+    requireThat(lookup()?.name === name, 'Release label was not established');
+  }
+}
+
 function assertMergedPr(ctx, pr, approved, tip) {
   requireThat(pr.number === approved.number && sameRepoPr(ctx, pr) &&
     pr.head.repo.id === REPO_ID && pr.base.repo.id === REPO_ID &&
@@ -133,10 +148,11 @@ async function main(write) {
   requireThat(tip === env.GITHUB_SHA && ctx.git('rev-parse', 'HEAD') === tip, 'Use a run from the current protected main');
   assertRules(ctx);
   const proposal = selection.operation === 'publish' ? await authorizedRelease(ctx, selection, tip) : null;
+  let pending = null;
   if (selection.operation === 'reconcile') {
     const stable = resolveStableBaseline(ctx, tip);
     requireThat(ctx.repoApi('releases/latest').tag_name === stable.tag, 'Resolve publication recovery before reconciling');
-    await forecast(ctx, tip, stable);
+    ({ pending } = await forecast(ctx, tip, stable));
   }
   if (!write) {
     console.log('Read-only release prerequisites verified.');
@@ -148,6 +164,7 @@ async function main(write) {
     return;
   }
   if (!proposal) {
+    if (pending) ensureReleaseLabels(ctx);
     await reconcile(ctx, tip);
     return;
   }
@@ -158,6 +175,7 @@ async function main(write) {
   const [owner, repo] = ctx.repository.split('/');
   const github = await GitHub.create({ owner, repo, token: ctx.token, apiUrl: ctx.config.github.api,
     graphqlUrl: ctx.config.github.graphql, logger });
+  ensureReleaseLabels(ctx);
   createCandidate(ctx, { repository: ctx.repository, pr_number: proof.pull_request, candidate: proof.release_candidate,
     forecast: { combined: { tag: proof.tag } }, head: proof.candidate_head, base: proof.base,
     tested: proof.tested_merge, tree: proof.certified_tree });
@@ -166,7 +184,7 @@ async function main(write) {
     'Latest and the verified manifest must agree after publishing');
 }
 
-module.exports = { authorizedRelease, assertMergedPr, assertRules, options, main };
+module.exports = { authorizedRelease, assertMergedPr, assertRules, ensureReleaseLabels, options, main };
 if (require.main === module) main(process.argv[2] === 'write').catch(error => {
   // User or server-controlled messages can include credentials or private data.
   // Only print messages from the read-only process, which has no PAT.

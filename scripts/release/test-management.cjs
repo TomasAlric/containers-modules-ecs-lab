@@ -4,7 +4,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { assertRules, authorizedRelease, options } = require('./manage.cjs');
+const { assertRules, authorizedRelease, ensureReleaseLabels, options } = require('./manage.cjs');
 const { run, tokenFromResponse } = require('./secret.cjs');
 const { contextAt, metadata, sha256 } = require(join(process.env.KIT_ROOT, 'release/context.cjs'));
 const { reconcile } = require(join(process.env.KIT_ROOT, 'release/candidate.cjs'));
@@ -64,6 +64,25 @@ test('only owner dispatch can request C4 while push only reconciles', () => {
   assert.throws(() => options({ ...dispatch, GITHUB_RUN_ATTEMPT: '2' }, input), /fresh dispatch/);
   assert.throws(() => options({ ...dispatch, GITHUB_REF: 'refs/heads/topic' }, input), /protected main/);
   assert.throws(() => options({ ...env, GITHUB_EVENT_NAME: 'pull_request' }, input), /fresh dispatch/);
+});
+
+test('the writer initializes the two Release Please labels once', () => {
+  const labels = new Map();
+  let writes = 0;
+  const ctx = { repoApi(endpoint, opts = {}) {
+    if (endpoint === 'labels' && opts.method === 'POST') {
+      assert.ok(!labels.has(opts.data.name));
+      labels.set(opts.data.name, opts.data);
+      writes++;
+      return opts.data;
+    }
+    assert.ok(endpoint.startsWith('labels/') && opts.missing === true);
+    return labels.get(decodeURIComponent(endpoint.slice('labels/'.length))) || null;
+  } };
+  ensureReleaseLabels(ctx);
+  ensureReleaseLabels(ctx);
+  assert.equal(writes, 2);
+  assert.deepEqual([...labels.keys()], ['autorelease: pending', 'autorelease: tagged']);
 });
 
 test('one accumulating Release PR and exact C4 evidence gate', async () => {
