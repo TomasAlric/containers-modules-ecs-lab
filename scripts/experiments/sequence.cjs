@@ -14,7 +14,7 @@ const git=(...args)=>execFileSync('git',args,{encoding:'utf8',env:{...process.en
   GIT_AUTHOR_EMAIL:'preview@example.invalid', GIT_COMMITTER_EMAIL:'preview@example.invalid',
   GIT_AUTHOR_DATE:'2026-12-16T12:00:00Z', GIT_COMMITTER_DATE:'2026-12-16T12:00:00Z'}}).trim();
 async function main() {
-  const ctx=contextAt(base);
+  const ctx=contextAt(base, {});
   const stable=ctx.jsonAt(base,'.release/brownfield.json');
   assert.equal(git('rev-parse',stable.tag+'^{commit}'),stable.commit);
   assert.equal(git('rev-parse',stable.commit+'^{tree}'),stable.tree);

@@ -26,8 +26,8 @@
   },
   "kit": {
     "source": "shared",
-    "repository": "TomasAlric/terraform-module-release-please-poc",
-    "revision": "8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39"
+    "repository": "TomasAlric/containers-terraform-certification",
+    "revision": "a52ced224fd958eb352626ed42af4313c945d36e"
   },
   "policy_version": 4,
   "ci": {

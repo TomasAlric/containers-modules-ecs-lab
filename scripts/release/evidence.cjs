@@ -1,7 +1,13 @@
 // Read only evidence produced by the protected qualification workflow.
 const { execFileSync } = require('node:child_process');
 const { join } = require('node:path');
-const { SHA, DIGEST, metadata, requireThat, sha256 } = require(join(process.env.KIT_ROOT, 'release/context.cjs'));
+const { SHA, DIGEST, metadata, sha256 } = require(join(process.env.KIT_ROOT, 'release/context.cjs'));
+
+const { CertificationEvidenceError } = require(join(process.env.KIT_ROOT, 'release/publication-state.cjs'));
+
+function requireThat(condition, message) {
+  if (!condition) throw new CertificationEvidenceError(message);
+}
 
 const WORKFLOW = '.github/workflows/candidate.yml';
 const counts = ['create', 'update', 'replace', 'delete'];
@@ -95,12 +101,17 @@ function verifyDocument(ctx, proof, pr, expected, run, ci) {
   };
 }
 
-function readEvidence(ctx, pr, expected, selected) {
+function latestQualification(ctx, pr, base) {
   const workflow = ctx.repoApi('actions/workflows/candidate.yml');
   requireThat(workflow.path === WORKFLOW && id(workflow.id), 'Unrecognized candidate workflow');
-  const run = records(ctx, workflow.id, 'workflow_dispatch', expected.base)
+  const run = records(ctx, workflow.id, 'workflow_dispatch', base)
     .filter(row => row.display_title.startsWith('ECS pr-' + pr.number + ' '))
     .sort((a, b) => b.id - a.id)[0];
+  return { workflow, run };
+}
+
+function readEvidence(ctx, pr, expected, selected) {
+  const { workflow, run } = latestQualification(ctx, pr, expected.base);
   requireThat(successful(run, ctx, workflow.id, 'workflow_dispatch', expected.base) &&
     run.id === selected.run && run.run_attempt === selected.attempt && run.run_attempt === 1 &&
     run.head_branch === ctx.branch && run.path.split('@')[0] === WORKFLOW &&
@@ -114,9 +125,17 @@ function readEvidence(ctx, pr, expected, selected) {
   const zip = ctx.repoApi('actions/artifacts/' + asset.id + '/zip', { raw: true });
   requireThat(Buffer.isBuffer(zip) && zip.length < 64 * 1024 && 'sha256:' + sha256(zip) === asset.digest,
     'Evidence artifact SHA256 differs');
-  const proof = JSON.parse(execFileSync('python3', ['-B', join(__dirname, 'read-evidence-zip.py')], {
-    input: zip, encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024, stdio: ['pipe', 'pipe', 'ignore'],
-  }));
+  let proof;
+  try {
+    proof = JSON.parse(execFileSync('python3', ['-B', join(__dirname, 'read-evidence-zip.py')], {
+      input: zip, encoding: 'utf8', timeout: 5000, maxBuffer: 128 * 1024, stdio: ['pipe', 'pipe', 'ignore'],
+    }));
+  } catch (error) {
+    if (error instanceof SyntaxError || error.status === 1) {
+      throw new CertificationEvidenceError('Invalid certification document');
+    }
+    throw error;
+  }
   const ci = latestContracts(ctx, pr.number, expected.head, expected.base);
   const scenarios = verifyDocument(ctx, proof, pr, expected, run, ci);
   const timestamp = jobs[0].completed_at;
@@ -129,4 +148,4 @@ function readEvidence(ctx, pr, expected, selected) {
   };
 }
 
-module.exports = { readEvidence, verifyDocument };
+module.exports = { latestQualification, readEvidence, verifyDocument };

@@ -99,8 +99,8 @@ jobs:
       AWS_EC2_METADATA_DISABLED: "true"
       AWS_PAGER: ""
       LAB_WORKLOAD_REGION: ${{ inputs.region }}
-      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
-      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
+      KIT_REPOSITORY: TomasAlric/containers-terraform-certification
+      KIT_REVISION: a52ced224fd958eb352626ed42af4313c945d36e
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

@@ -4,13 +4,14 @@ const { isDeepStrictEqual } = require('node:util');
 const kit = file => require(join(process.env.KIT_ROOT, 'release', file + '.cjs'));
 const { Context, contextAt, loadEvent, assertWriterContext, metadata, MANIFEST, SHA, sha256, requireThat } = kit('context');
 const { resolveStableBaseline } = kit('baseline');
-const { candidateRef, checkParents, forecast, sameRepoPr, strictHead } = kit('preview');
+const { candidateRef, checkParents, cliOutput, forecast, sameRepoPr, strictHead } = kit('preview');
 const { Snapshot, expectedTree, logger } = kit('engine');
 const { reconcile } = kit('candidate');
 const { publish } = kit('publication');
 const { createCandidate } = kit('rc');
 const { GitHub, Manifest } = require(join(process.env.KIT_ROOT, 'release/node_modules/release-please'));
-const { readEvidence } = require('./evidence.cjs');
+const { latestQualification, readEvidence } = require('./evidence.cjs');
+const { inspectPublication, CertificationEvidenceError, PublicationDivergenceError } = kit('publication-state');
 
 const REPO = 'TomasAlric/containers-modules-ecs-lab';
 const REPO_ID = 1498701422;
@@ -96,8 +97,12 @@ function ensureReleaseLabels(ctx) {
   }
 }
 
+function requireMatching(condition, message) {
+  if (!condition) throw new PublicationDivergenceError(message);
+}
+
 function assertMergedPr(ctx, pr, approved, tip) {
-  requireThat(pr.number === approved.number && sameRepoPr(ctx, pr) &&
+  requireMatching(pr.number === approved.number && sameRepoPr(ctx, pr) &&
     pr.head.repo.id === REPO_ID && pr.base.repo.id === REPO_ID &&
     pr.merged && pr.state === 'closed' && pr.merged_by?.id === OWNER && pr.user?.id === OWNER &&
     pr.head.ref === ctx.releaseBranch && pr.head.sha === approved.head &&
@@ -109,28 +114,28 @@ async function authorizedRelease(ctx, approved, tip, selectEvidence = readEviden
   const pr = ctx.repoApi('pulls/' + approved.number);
   assertMergedPr(ctx, pr, approved, tip);
   const base = ctx.git('show', '-s', '--format=%P', tip);
-  requireThat(SHA.test(base), 'Expected a protected squash merge with exactly one parent');
+  requireMatching(SHA.test(base), 'Expected a protected squash merge with exactly one parent');
   ctx.git('fetch', '--quiet', '--no-tags', 'origin', pr.head.sha);
-  requireThat(ctx.git('rev-parse', 'FETCH_HEAD^{commit}') === approved.head &&
+  requireMatching(ctx.git('rev-parse', 'FETCH_HEAD^{commit}') === approved.head &&
     ctx.git('rev-parse', 'FETCH_HEAD^{tree}') === approved.tree &&
     ctx.git('rev-parse', tip + '^{tree}') === approved.tree && strictHead(ctx, pr.head.sha, base),
   'Head or squash tree differs from the approval');
   const stable = resolveStableBaseline(ctx, base, { historical: true });
   const latest = ctx.repoApi('releases/latest');
-  requireThat(latest.tag_name === stable.tag ||
+  requireMatching(latest.tag_name === stable.tag ||
     (latest.tag_name === approved.tag && latest.target_commitish === tip && latest.author?.id === OWNER),
   'Latest differs from the approved baseline and recovery release');
   const { pending } = await forecast(ctx, base, stable);
-  requireThat(pending && approved.tag === pending.tag && expectedTree(ctx, base, pending.changes) === approved.tree &&
+  requireMatching(pending && approved.tag === pending.tag && expectedTree(ctx, base, pending.changes) === approved.tree &&
     pr.title === pending.proposal.title.toString() && (pr.body || '').trim() === pending.proposal.body.toString().trim(),
   'Merged tree or metadata differs from Release Please');
-  requireThat(isDeepStrictEqual(ctx.jsonAt(tip, MANIFEST), { [ctx.config.package_path]: pending.version }),
+  requireMatching(isDeepStrictEqual(ctx.jsonAt(tip, MANIFEST), { [ctx.config.package_path]: pending.version }),
     'Integrated manifest differs from the approved version');
 
   const evidence = selectEvidence(ctx, pr, { base, head: approved.head, tree: approved.tree, stable }, approved);
-  requireThat(SHA.test(evidence.tested_merge), 'Invalid certified merge identity');
+  requireMatching(SHA.test(evidence.tested_merge), 'Invalid certified merge identity');
   ctx.git('fetch', '--quiet', '--no-tags', 'origin', evidence.tested_merge);
-  requireThat(ctx.git('rev-parse', 'FETCH_HEAD^{commit}') === evidence.tested_merge &&
+  requireMatching(ctx.git('rev-parse', 'FETCH_HEAD^{commit}') === evidence.tested_merge &&
     checkParents(ctx, evidence.tested_merge, base, approved.head) &&
     ctx.git('rev-parse', evidence.tested_merge + '^{tree}') === approved.tree,
   'Git merge tested in AWS differs from the integrated release');
@@ -144,7 +149,7 @@ async function authorizedRelease(ctx, approved, tip, selectEvidence = readEviden
   const manifest = await Manifest.fromManifest(scm, ctx.branch, undefined, undefined, { logger });
   const releases = await manifest.buildReleases();
   const [release] = releases;
-  requireThat(releases.length === 1 && release.tag.toString() === approved.tag && release.sha === tip &&
+  requireMatching(releases.length === 1 && release.tag.toString() === approved.tag && release.sha === tip &&
     !release.draft && !release.prerelease && release.notes.trim() &&
     ctx.gitRaw(['show', tip + ':' + ctx.config.changelog_path]).includes(release.notes.trim()),
   'Release Please notes or tag differ from the integrated changelog');
@@ -162,6 +167,17 @@ async function authorizedRelease(ctx, approved, tip, selectEvidence = readEviden
   return { proof, name: release.name || pending.tag, notes: release.notes };
 }
 
+// This observer shares the writer's proof checks, but never selects the publish operation.
+async function inspectRelease(ctx, tip) {
+  return inspectPublication(ctx, tip, async ({ pr, base, merge, tree, tag }) => {
+    assertRules(ctx);
+    const { run } = latestQualification(ctx, pr, base);
+    if (!run) throw new CertificationEvidenceError('Missing release qualification');
+    return authorizedRelease(ctx, { number: pr.number, head: pr.head.sha, tree, merge, tag,
+      run: run.id, attempt: run.run_attempt }, tip);
+  });
+}
+
 async function main(write) {
   const env = process.env;
   const selection = options(env, loadEvent(env));
@@ -176,12 +192,17 @@ async function main(write) {
   const proposal = selection.operation === 'publish' ? await authorizedRelease(ctx, selection, tip) : null;
   let pending = null;
   if (selection.operation === 'reconcile') {
-    const stable = resolveStableBaseline(ctx, tip);
-    requireThat(ctx.repoApi('releases/latest').tag_name === stable.tag, 'Resolve publication recovery before reconciling');
-    ({ pending } = await forecast(ctx, tip, stable));
+    const status = await inspectRelease(ctx, tip);
+    if (status.state === 'awaiting-publication') {
+      console.log('Release Please · ' + status.tag + ' · ' + status.state);
+      return;
+    }
+    requireThat(status.state === 'published', 'Release Please · ' + status.tag + ' · ' + status.state);
+    ({ pending } = await forecast(ctx, tip, status.stable));
   }
   if (!write) {
     if (selection.artifact) probeArtifactRead(ctx, selection.artifact);
+    cliOutput({ writer_allowed: true });
     console.log('Read-only release prerequisites verified.');
     return;
   }
@@ -219,7 +240,7 @@ async function main(write) {
     'Latest and the verified manifest must agree after publishing');
 }
 
-module.exports = { authorizedRelease, assertMergedPr, assertRules, ensureReleaseLabels, options, main, probeArtifactRead };
+module.exports = { authorizedRelease, assertMergedPr, assertRules, ensureReleaseLabels, inspectRelease, options, main, probeArtifactRead };
 if (require.main === module) main(process.argv[2] === 'write').catch(error => {
   // User or server-controlled messages can include credentials or private data.
   // Only print messages from the read-only process, which has no PAT.

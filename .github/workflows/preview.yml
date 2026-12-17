@@ -1,7 +1,7 @@
 name: ECS preview
 on:
   workflow_run:
-    workflows: ["ECS contracts", "ECS candidate", "ECS metadata"]
+    workflows: ["ECS contracts", "ECS candidate", "ECS metadata", "ECS Release Please"]
     types: [in_progress, completed]
   push:
     branches: [main]
@@ -18,13 +18,19 @@ jobs:
     if: >-
       github.repository_id == '1498701422' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' ||
-        (github.event.workflow_run.event != 'push' &&
+        (github.event.workflow_run.workflow_id == 457992595 &&
+          github.event.action == 'completed' && github.event.workflow_run.conclusion == 'success' &&
+          github.event.workflow_run.event == 'workflow_dispatch' &&
+          github.event.workflow_run.head_repository.id == 1498701422 &&
+          github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.actor.id == 82914085 &&
+          github.event.workflow_run.display_title == 'ECS release · publish') ||
+        (github.event.workflow_run.name != 'ECS Release Please' && github.event.workflow_run.event != 'push' &&
           (github.event.workflow_run.name != 'ECS metadata' || github.event.action == 'completed')))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
-      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
+      KIT_REPOSITORY: TomasAlric/containers-terraform-certification
+      KIT_REVISION: a52ced224fd958eb352626ed42af4313c945d36e
     steps:
       # Never check out the PR or run anything from its tree.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -38,7 +44,7 @@ jobs:
           git -C "$RUNNER_TEMP/kit-source" fetch -q --depth=1 "https://github.com/$KIT_REPOSITORY.git" "$KIT_REVISION"
           test "$(git -C "$RUNNER_TEMP/kit-source" rev-parse FETCH_HEAD)" = "$KIT_REVISION"
           git -C "$RUNNER_TEMP/kit-source" archive FETCH_HEAD kit/release | tar -x -C "$RUNNER_TEMP"
-          npm ci --prefix "$RUNNER_TEMP/kit/release" --ignore-scripts --no-fund --no-audit
+          (cd "$RUNNER_TEMP/kit/release" && npm ci --ignore-scripts --no-fund --no-audit)
       - name: Install pinned HCL reader
         run: |
           python3 -m venv "$RUNNER_TEMP/preview-env"
