@@ -2,7 +2,7 @@
 const { join } = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
 const kit = file => require(join(process.env.KIT_ROOT, 'release', file + '.cjs'));
-const { Context, contextAt, loadEvent, assertWriterContext, metadata, MANIFEST, SHA, requireThat } = kit('context');
+const { Context, contextAt, loadEvent, assertWriterContext, metadata, MANIFEST, SHA, sha256, requireThat } = kit('context');
 const { resolveStableBaseline } = kit('baseline');
 const { candidateRef, checkParents, forecast, sameRepoPr, strictHead } = kit('preview');
 const { Snapshot, expectedTree, logger } = kit('engine');
@@ -28,18 +28,44 @@ function options(env, event) {
     env.GITHUB_RUN_ATTEMPT === '1', 'Use a fresh dispatch from the owner');
   const input = event.inputs || {};
   requireThat(['identity', 'reconcile', 'publish'].includes(input.operation), 'Unsupported release operation');
-  if (input.operation !== 'publish') return { operation: input.operation };
   const number = name => {
     const value = Number(input[name]);
     requireThat(/^[1-9][0-9]*$/.test(input[name] || '') && Number.isSafeInteger(value), 'Missing approved coordinates');
     return value;
   };
+  if (input.probe_artifact_id) {
+    requireThat(input.operation === 'identity', 'An artifact probe is only valid for identity');
+    return { operation: 'identity', artifact: number('probe_artifact_id') };
+  }
+  if (input.operation !== 'publish') return { operation: input.operation };
   requireThat([input.approved_head, input.approved_tree, input.approved_merge].every(value => SHA.test(value || '')) &&
     typeof input.approved_tag === 'string' && input.approved_tag.length <= 40,
   'Publication requires the approved head, tree, squash merge and tag');
   return { operation: 'publish', number: number('pr'), head: input.approved_head, tree: input.approved_tree,
     merge: input.approved_merge, tag: input.approved_tag,
     run: number('certification_run'), attempt: number('certification_attempt') };
+}
+
+function probeArtifactRead(ctx, artifact) {
+  const route = 'actions/artifacts/' + artifact;
+  const value = ctx.repoApi(route);
+  const job = value.workflow_run;
+  const digest = value.digest;
+  requireThat(value.id === artifact && value.expired === false &&
+    Number.isSafeInteger(value.size_in_bytes) && value.size_in_bytes > 0 && value.size_in_bytes < 65536 &&
+    /^sha256:[a-f0-9]{64}$/.test(digest) && Number.isSafeInteger(job?.id) && job.id > 0 &&
+    job.repository_id === REPO_ID && job.head_repository_id === REPO_ID && job.head_branch === 'main' && SHA.test(job.head_sha),
+  'Select an unexpired contracts artifact from the protected main');
+  const run = ctx.repoApi('actions/runs/' + job.id);
+  requireThat(run.id === job.id && run.workflow_id === ctx.config.ci.workflow_id && run.event === 'push' &&
+    run.head_sha === job.head_sha && run.status === 'completed' && run.conclusion === 'success' &&
+    Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0 &&
+    value.name === ctx.config.ci.artifact_prefix + '-' + job.id + '-' + run.run_attempt,
+  'Select an artifact of a successful main contracts run');
+  const bytes = ctx.repoApi(route + '/zip', { raw: true });
+  requireThat(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length < 65536 && 'sha256:' + sha256(bytes) === digest,
+  'Artifact download did not match the expected digest');
+  console.log('Release Actions artifact read verified.');
 }
 
 function assertRules(ctx) {
@@ -155,12 +181,21 @@ async function main(write) {
     ({ pending } = await forecast(ctx, tip, stable));
   }
   if (!write) {
+    if (selection.artifact) probeArtifactRead(ctx, selection.artifact);
     console.log('Read-only release prerequisites verified.');
     return;
   }
   assertWriterContext(ctx);
   if (selection.operation === 'identity') {
     console.log('Release identity and repository access verified.');
+    if (selection.artifact) {
+      try {
+        probeArtifactRead(ctx, selection.artifact);
+      } catch {
+        console.error('Release Actions artifact read probe failed.');
+        process.exitCode = 1;
+      }
+    }
     return;
   }
   if (!proposal) {
@@ -184,7 +219,7 @@ async function main(write) {
     'Latest and the verified manifest must agree after publishing');
 }
 
-module.exports = { authorizedRelease, assertMergedPr, assertRules, ensureReleaseLabels, options, main };
+module.exports = { authorizedRelease, assertMergedPr, assertRules, ensureReleaseLabels, options, main, probeArtifactRead };
 if (require.main === module) main(process.argv[2] === 'write').catch(error => {
   // User or server-controlled messages can include credentials or private data.
   // Only print messages from the read-only process, which has no PAT.

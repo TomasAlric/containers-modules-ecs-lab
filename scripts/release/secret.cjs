@@ -33,10 +33,13 @@ function run(read = spawnSync, parent = process.env, mask = token => process.std
   const child = read(process.execPath, [join(__dirname, 'manage.cjs'), 'write'],
     { env: authenticatedChild(parent, token), stdio: ['ignore', 'pipe', 'pipe'],
       encoding: 'utf8', timeout: 240000, maxBuffer: 256 * 1024 });
+  if (child.status !== 0 && child.stderr?.split('\n').includes('Release Actions artifact read probe failed.')) {
+    throw Error('Release Actions artifact read probe failed.');
+  }
   if (child.status !== 0) throw Error('Protected writer failed. Verify credentials, prerequisites and recovery coordinates.');
   // Allow only the controller's public receipts through to the job log.
   for (const line of child.stdout.split('\n')) {
-    if (/^Release identity and repository access verified\.$|^Release PR #[1-9]\d* · v\d+\.\d+\.\d+ · [a-f0-9]{40}$|^https:\/\/github\.com\/TomasAlric\/containers-modules-ecs-lab\/releases\/tag\/v\d+\.\d+\.\d+ · [a-f0-9]{64}$/.test(line)) {
+    if (/^Release identity and repository access verified\.$|^Release Actions artifact read verified\.$|^Release PR #[1-9]\d* · v\d+\.\d+\.\d+ · [a-f0-9]{40}$|^https:\/\/github\.com\/TomasAlric\/containers-modules-ecs-lab\/releases\/tag\/v\d+\.\d+\.\d+ · [a-f0-9]{64}$/.test(line)) {
       console.log(line);
     }
   }
@@ -50,6 +53,7 @@ if (require.main === module) {
     // Only print diagnostics emitted by this credential reader.
     console.error(error instanceof Error && [
       'Invalid PAT secret structure',
+      'Release Actions artifact read probe failed.',
       'Unable to read current PAT from Secrets Manager',
       'Protected writer failed. Verify credentials, prerequisites and recovery coordinates.',
     ].includes(error.message) ? error.message : 'Protected writer did not complete.');

@@ -8,6 +8,9 @@ on:
         type: choice
         options: [identity, reconcile, publish]
         required: true
+      probe_artifact_id:
+        description: ID do artefato JUnit da main para verificar leitura no modo identity
+        type: string
       pr:
         description: Número do Release PR integrado e aprovado
         type: string
