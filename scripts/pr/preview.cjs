@@ -6,8 +6,8 @@ const {execFileSync} = require('node:child_process');
 const path = require('node:path');
 const {contractSummary, proofApplies, upgradeSummary} = require('./summary.cjs');
 const kit = file => require(path.join(process.env.KIT_ROOT, 'release', file + '.cjs'));
-const {contextAt, requireThat, metadata} = kit('context');
-const {resolveStableBaseline} = kit('baseline');
+const {Context, contextAt, requireThat, metadata} = kit('context');
+const {inspectRelease} = require('../release/manage.cjs');
 const {forecast} = kit('preview');
 const {buildCandidate} = kit('engine');
 const {render, upsert} = kit('compact-comment');
@@ -167,9 +167,21 @@ async function preview(ctx,number,stable) {
 
 async function main() {
   const base=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-  const ctx=contextAt(base);
-  requireThat(ctx.config.mode==='preview' && ctx.repoApi('commits/main').sha===base,'Modo ou base inválido');
-  const stable=resolveStableBaseline(ctx,base);
+  const preview=contextAt(base);
+  requireThat(preview.config.mode==='preview' && preview.repoApi('commits/main').sha===base,'Modo ou base inválido');
+  const ctx=new Context({ ...preview.config, merge_actor_ids: [preview.config.publisher.id] });
+  ctx.repositoryId=1498701422;
+  const status=await inspectRelease(ctx,base);
+  if (status.state !== 'published') {
+    const message='Release Please · '+status.tag+' · '+status.state;
+    if (status.state === 'awaiting-publication') console.log(message);
+    else {
+      console.error(message);
+      process.exitCode=1;
+    }
+    return;
+  }
+  const {stable}=status;
   const history=await forecast(ctx,base,stable);
   console.log('Release Please · main', history.pending?.tag || 'NONE');
   const prs=ctx.repoApi('pulls?state=open&base=main&per_page=100',{paginate:true}).flat()

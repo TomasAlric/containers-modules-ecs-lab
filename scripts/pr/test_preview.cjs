@@ -7,7 +7,7 @@ const {body, aws, unchanged} = require('./preview.cjs');
 const {proofApplies} = require('./summary.cjs');
 const kit = process.env.KIT_ROOT + '/release/';
 const base = '6b6a35936a6f219280b82f1c191eabde0761d523';
-const ctx = require(kit+'context.cjs').contextAt(base);
+const ctx = require(kit+'context.cjs').contextAt(base, {});
 const stable = ctx.jsonAt(base,'.release/brownfield.json');
 
 const h = n => String(n).repeat(40);

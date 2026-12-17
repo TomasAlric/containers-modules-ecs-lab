@@ -2,7 +2,7 @@
 set -euo pipefail
 
 repository=TomasAlric/terraform-module-release-please-poc
-revision=8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
+revision=8cd5ac756453ac30c5988d1f55301d4246ed5d2f
 kit_dir="$RUNNER_TEMP/release-kit"
 git init -q "$kit_dir"
 git -C "$kit_dir" fetch -q --depth=1 "https://github.com/$repository.git" "$revision"

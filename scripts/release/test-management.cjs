@@ -4,7 +4,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
-const { assertRules, authorizedRelease, ensureReleaseLabels, options, probeArtifactRead } = require('./manage.cjs');
+const { assertRules, authorizedRelease, ensureReleaseLabels, inspectRelease, options, probeArtifactRead } = require('./manage.cjs');
 const { run, tokenFromResponse } = require('./secret.cjs');
 const { contextAt, metadata, sha256 } = require(join(process.env.KIT_ROOT, 'release/context.cjs'));
 const { reconcile } = require(join(process.env.KIT_ROOT, 'release/candidate.cjs'));
@@ -172,7 +172,14 @@ test('one accumulating Release PR and exact C4 evidence gate', async () => {
     const candidateId = 456182753;
     ctx.repoApi = (path, opts = {}) => {
       if (path === 'rules/branches/main') return protectedRules;
-      if (path === 'git/ref/tags/v1.0.0') return { object: { sha: stableRef } };
+      if (path === 'git/ref/tags/v1.0.0') return { object: { sha: stableRef, type: 'commit' } };
+      if (path === 'git/ref/tags/v1.1.0' || path === 'releases/tags/v1.1.0') {
+        assert.equal(opts.missing, true);
+        return null;
+      }
+      if (path.startsWith('commits/') && path.endsWith('/pulls?per_page=100')) {
+        return [pr?.merge_commit_sha && path.startsWith('commits/' + pr.merge_commit_sha + '/') ? [pr] : []];
+      }
       if (path === 'releases/latest' || path === 'releases/tags/v1.0.0') return published;
       if (path.startsWith('pulls?state=open&base=main')) return pr?.state === 'open' ? [pr] : [];
       if (path === 'pulls' && opts.method === 'POST') {
@@ -194,7 +201,7 @@ test('one accumulating Release PR and exact C4 evidence gate', async () => {
         return pr.labels;
       }
       if (path === 'actions/workflows/candidate.yml') return { path: '.github/workflows/candidate.yml', id: candidateId };
-      if (path.startsWith('actions/workflows/' + candidateId + '/runs?')) return [{ workflow_runs: [credRun] }];
+      if (path.startsWith('actions/workflows/' + candidateId + '/runs?')) return [{ workflow_runs: credRun ? [credRun] : [] }];
       if (path.startsWith('actions/workflows/' + ctx.config.ci.workflow_id + '/runs?')) return [{ workflow_runs: [ciRun] }];
       if (path === 'actions/runs/55/attempts/1/jobs') return { jobs: [{ name: 'ecs', conclusion: 'success',
         completed_at: '2026-12-17T10:00:00Z' }] };
@@ -219,6 +226,7 @@ test('one accumulating Release PR and exact C4 evidence gate', async () => {
     const combined = git('merge-tree', '--write-tree', runRef, buildRef);
     const second = commit(withFile(first, combined), 'feat: expose the Fargate strategy weight', first);
     git('push', 'origin', second + ':refs/heads/main');
+    assert.equal((await inspectRelease(ctx, second)).state, 'published', 'feature merge only reconciles');
     await reconcile(ctx, second);
     assert.match(pr.title, /1\.1\.0/);
     assert.match(pr.body, /reject blank ECS tag keys/);
@@ -271,6 +279,22 @@ test('one accumulating Release PR and exact C4 evidence gate', async () => {
     assert.equal(receipt.proof.certified_tree, tree);
     assert.equal(receipt.proof.tag, 'v1.1.0');
     assert.match(receipt.notes, /expose the Fargate strategy weight/);
+    const waiting = await inspectRelease(ctx, tip);
+    assert.equal(waiting.state, 'awaiting-publication');
+    assert.deepEqual(waiting.proposal, receipt, 'automatic handoff would use the identical C4 gate receipt');
+    assert.equal(writes, pendingWrites, 'observer makes no GitHub writes');
+    assert.equal(git('ls-remote', 'origin', '--tags').split('\n').length, 1, 'observer never creates a tag');
+    const validRun = credRun;
+    credRun = null;
+    await assert.rejects(() => authorizedRelease(ctx, approved, tip));
+    assert.equal((await inspectRelease(ctx, tip)).state, 'invalid-evidence');
+    credRun = validRun;
+    invalidDigest = true;
+    assert.equal((await inspectRelease(ctx, tip)).state, 'invalid-evidence');
+    invalidDigest = false;
+    pr.body += '\nchanged';
+    assert.equal((await inspectRelease(ctx, tip)).state, 'divergent');
+    pr.body = pr.body.slice(0, -8);
     await assert.rejects(() => authorizedRelease(ctx, approved, second), /squash merge/);
     await assert.rejects(() => authorizedRelease(ctx, { ...approved, tree: second }, tip), /tree differs/);
     await assert.rejects(() => authorizedRelease(ctx, { ...approved, tag: 'v1.0.1' }, tip), /differs from Release Please/);

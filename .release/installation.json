@@ -27,7 +27,7 @@
   "kit": {
     "source": "shared",
     "repository": "TomasAlric/terraform-module-release-please-poc",
-    "revision": "8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39"
+    "revision": "8cd5ac756453ac30c5988d1f55301d4246ed5d2f"
   },
   "policy_version": 4,
   "ci": {

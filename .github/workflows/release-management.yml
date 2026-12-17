@@ -1,4 +1,5 @@
 name: ECS Release Please
+run-name: ECS release · ${{ inputs.operation || 'reconcile' }}
 on:
   push:
     branches: [main]
@@ -65,10 +66,12 @@ jobs:
       - name: Carregar kit fixado
         run: bash scripts/release/load-kit.sh
       - name: Conferir a revisão e autorizações com token de leitura
+        id: preflight
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release/manage.cjs preflight
       - name: Assumir a role de publicação
+        if: steps.preflight.outputs.writer_allowed == 'true'
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
         with:
           role-to-assume: arn:aws:iam::${{ secrets.LAB_AWS_ACCOUNT }}:role/ContainersModulesEcsRelease-1498701422
@@ -78,4 +81,5 @@ jobs:
           mask-aws-account-id: true
           role-duration-seconds: 900
       - name: Recuperar PAT e executar operação autorizada
+        if: steps.preflight.outputs.writer_allowed == 'true'
         run: node scripts/release/secret.cjs

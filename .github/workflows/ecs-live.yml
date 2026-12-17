@@ -100,7 +100,7 @@ jobs:
       AWS_PAGER: ""
       LAB_WORKLOAD_REGION: ${{ inputs.region }}
       KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
-      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
+      KIT_REVISION: 8cd5ac756453ac30c5988d1f55301d4246ed5d2f
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
