@@ -1,15 +1,20 @@
+
 name: ECS offline evaluation
 on:
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened]
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   matrix:
-    if: github.repository_id == '1498701422' && github.event.pull_request.head.repo.id == 1498701422 && github.head_ref == 'lab/ecs-generalization'
+    if: >-
+      github.repository_id == '1498701422' && (github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.id == 1498701422)
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
+    env:
+      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -19,57 +24,57 @@ jobs:
         with:
           terraform_version: 1.17.3
           terraform_wrapper: false
-      - name: Contract comparison and local plan policy
+      - name: Restore exact inputs for the historical comparison
+        run: |
+          git fetch --quiet --no-tags origin \
+            71d73daa3637a745ad475c140b7364b434f11df1 \
+            35b0fb32fb29c93a8647e939ad3f40259d630e4a \
+            8c95278ef48c38374f143aec65d16d239001f372 \
+            refs/tags/v1.0.0:refs/tags/v1.0.0
+          git init -q "$RUNNER_TEMP/kit-source"
+          git -C "$RUNNER_TEMP/kit-source" fetch -q --depth=1 \
+            https://github.com/TomasAlric/terraform-module-release-please-poc.git "$KIT_REVISION"
+          test "$(git -C "$RUNNER_TEMP/kit-source" rev-parse FETCH_HEAD)" = "$KIT_REVISION"
+          git -C "$RUNNER_TEMP/kit-source" archive FETCH_HEAD kit/release | tar -x -C "$RUNNER_TEMP"
+          npm ci --prefix "$RUNNER_TEMP/kit/release" --ignore-scripts --no-fund --no-audit
+      - name: Check contracts, consumer compatibility and evidence without credentials
         env:
           CHECKPOINT_DISABLE: '1'
           AWS_EC2_METADATA_DISABLED: 'true'
         run: |
-          python3 -m venv "$RUNNER_TEMP/env"
-          source "$RUNNER_TEMP/env/bin/activate"
-          pip install --disable-pip-version-check -r scripts/experiments/requirements.txt
+          python3 -m venv "$RUNNER_TEMP/ecs-tests"
+          source "$RUNNER_TEMP/ecs-tests/bin/activate"
+          pip install --disable-pip-version-check --only-binary=:all: -r scripts/experiments/requirements.txt
+          export KIT_ROOT="$RUNNER_TEMP/kit"
           terraform init -backend=false -input=false -lockfile=readonly
-          python -B scripts/experiments/test_assessment.py
-          python -B scripts/experiments/matrix.py
-          python -B scripts/experiments/boundaries.py
-          python -B scripts/experiments/unseen.py
-  replay:
+          terraform test -test-directory=fixtures/override -run-parallelism=2 -junit-xml="$RUNNER_TEMP/override.xml"
+          python3 -B scripts/check_junit.py override "$RUNNER_TEMP/override.xml"
+          python3 -B scripts/experiments/test_assessment.py
+          python3 -B scripts/experiments/matrix.py
+          python3 -B scripts/experiments/boundaries.py
+          python3 -B scripts/experiments/tag_boundary.py
+          python3 -B scripts/experiments/unseen.py
+          python3 -B scripts/pr/test_evidence.py
+          node scripts/pr/test_preview.cjs
+          node scripts/experiments/sequence.cjs
+  legacy-validation:
     if: >-
-      github.repository_id == '1498701422' && github.event.pull_request.head.repo.id == 1498701422 &&
-      github.head_ref == 'lab/ecs-generalization' && github.event.action != 'synchronize'
-    permissions:
-      contents: read
-      actions: read
-      pull-requests: read
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [full, fast]
+      github.repository_id == '1498701422' && (github.event_name == 'workflow_dispatch' ||
+      github.event.pull_request.head.repo.id == 1498701422)
     runs-on: ubuntu-latest
-    timeout-minutes: 12
-    env:
-      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
-      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
-      CONTROL: 6b6a35936a6f219280b82f1c191eabde0761d523
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Install identical pinned dependencies
-        run: |
-          git worktree add --detach "$RUNNER_TEMP/control" "$CONTROL"
-          git init -q "$RUNNER_TEMP/kit-source"
-          git -C "$RUNNER_TEMP/kit-source" fetch -q --depth=1 "https://github.com/$KIT_REPOSITORY.git" "$KIT_REVISION"
-          test "$(git -C "$RUNNER_TEMP/kit-source" rev-parse FETCH_HEAD)" = "$KIT_REVISION"
-          git -C "$RUNNER_TEMP/kit-source" archive FETCH_HEAD kit/release | tar -x -C "$RUNNER_TEMP"
-          npm ci --prefix "$RUNNER_TEMP/kit/release" --ignore-scripts --no-fund --no-audit
-      - name: Compare identical read-only events
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e
+        with:
+          terraform_version: 1.6.6
+          terraform_wrapper: false
+      - name: Verify the wrapper language and pinned providers
         env:
-          MODE: ${{ matrix.mode }}
-          GH_TOKEN: ${{ github.token }}
+          CHECKPOINT_DISABLE: '1'
+          AWS_EC2_METADATA_DISABLED: 'true'
         run: |
-          export KIT_ROOT="$RUNNER_TEMP/kit"
-          cd "$RUNNER_TEMP/control"
-          node "$GITHUB_WORKSPACE/scripts/experiments/sequence.cjs"
-          node "$GITHUB_WORKSPACE/scripts/pr/test_preview.cjs"
-          node "$GITHUB_WORKSPACE/scripts/experiments/replay.cjs" "$MODE"
+          terraform init -backend=false -input=false -lockfile=readonly
+          terraform validate -no-color

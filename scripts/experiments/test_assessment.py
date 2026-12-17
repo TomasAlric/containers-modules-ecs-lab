@@ -11,7 +11,6 @@ from matrix import INVENTORY, ADDRESS
 from pr import review
 from ecs_upgrade import assess_ecs, ecs
 from test_lab import plan as scenario, ARN
-from pr.observations import parse
 
 DOCS = "8c95278ef48c38374f143aec65d16d239001f372"
 
@@ -97,10 +96,6 @@ class Assessment(unittest.TestCase):
                     self.assertEqual(assess_ecs(p)["decision"],"BLOCK")
             with patch.dict(c["after"],name="foreign"):
                 self.assertEqual(assess_ecs(p)["decision"],"REVIEW")
-
-    def test_missing_logs(self):
-        with self.assertRaises(RuntimeError):
-            parse([],dict(head=RUN,tree=git("rev-parse",RUN+"^{tree}")))
 
     def test_base_advance(self):
         # No network. Compare Git identities and a synthetic changed ticket.

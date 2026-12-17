@@ -2,6 +2,8 @@
 
 **16 de dezembro de 2026 · UTC · PASS na certificação individual de RUN e BUILD. PARTIAL na generalização operacional.** O piloto provou instalação e upgrade do consumidor de um cluster ECS vazio. Não houve teste de aplicação, tráfego, disponibilidade ou homologação de um ambiente compartilhado.
 
+Veja o [relatório da rodada seguinte](Homologacao-Integrada-ECS.md) para a configuração atual do secret e os novos checkpoints.
+
 ## Para decidir em cinco minutos
 
 | Pergunta | RUN · [PR #7](https://github.com/TomasAlric/containers-modules-ecs-lab/pull/7) | BUILD · [PR #8](https://github.com/TomasAlric/containers-modules-ecs-lab/pull/8) |
@@ -39,7 +41,7 @@ flowchart TD
 
 **Operacional nesta base.** [Autorização](scripts/pr/review.py) e [perfis](.release/profiles.json) vinculam o blob revisado, o PR, merge de teste, head, base, stable, árvore de política, metadados, tentativa e artefato. O [workflow](.github/workflows/candidate.yml) é da main, com sessão temporária e despacho do owner. O [executor CLI](scripts/certify.py) manteve suas expectativas específicas e bloqueios de propriedade. O [CI](.github/workflows/contracts.yml) continua sem AWS. O único check obrigatório é `contracts`, integração 15368. A proteção exige PR atualizado, squash e resolução de conversas. Sem bypass.
 
-**Experimental no #13.** O [consumidor](scripts/client.py) deixou de ignorar código sem perfil e passou a verificar a interface usada. O [comparador](scripts/experiments/assessment.py) separa declarações HCL, efeitos observados e política. O [adaptador ECS](scripts/experiments/ecs_upgrade.py) trata endereços e operações da fixture com controles específicos. O [leitor](scripts/pr/observations.py) relaciona evidências de um job verificado e o [renderer](scripts/pr/preview.cjs) prepara a síntese. O ensaio não concede acesso à AWS e não produz certificado de publicação.
+**Experimental no #13.** O [consumidor](scripts/client.py) deixou de ignorar código sem perfil e passou a verificar a interface usada. O [comparador](scripts/experiments/assessment.py) separa declarações HCL, efeitos observados e política. O [adaptador ECS](scripts/experiments/ecs_upgrade.py) trata endereços e operações da fixture com controles específicos. O [leitor da revisão histórica](https://github.com/TomasAlric/containers-modules-ecs-lab/blob/9fa28ba824d10920f7b5e6e5823e40343db25f18/scripts/pr/observations.py) relaciona evidências de um job verificado e o [renderer](scripts/pr/preview.cjs) prepara a síntese. O ensaio não concede acesso à AWS e não produz certificado de publicação.
 
 ## Identidade e evidência
 
@@ -218,7 +220,7 @@ python3 -B scripts/experiments/boundaries.py
 python3 -B scripts/experiments/unseen.py
 ```
 
-O [workflow de leitura](.github/workflows/evaluation.yml) mostra a instalação do kit e a execução de `sequence.cjs`, `test_preview.cjs` e `replay.cjs` nas modalidades full e fast a partir de um worktree da base. O replay também requer Node, npm, gh com leitura e a mesma situação remota. Se a main, as propostas ou a retenção mudarem, a reprodução histórica exata pode falhar. Na sincronização do PR roda a matriz, sem repetir o benchmark. Para demonstrar o resultado em cinco minutos, abrir os dois comentários, comparar os seriais e digests, verificar G26 e G29 e encerrar pela tabela de versão. A duração dessa demonstração é uma sugestão.
+O [workflow de leitura da rodada anterior](https://github.com/TomasAlric/containers-modules-ecs-lab/blob/9fa28ba824d10920f7b5e6e5823e40343db25f18/.github/workflows/evaluation.yml) mostra a instalação do kit e a execução de `sequence.cjs`, `test_preview.cjs` e `replay.cjs` nas modalidades full e fast a partir de um worktree da base. O replay também requer Node, npm, gh com leitura e a mesma situação remota. Se a main, as propostas ou a retenção mudarem, a reprodução histórica exata pode falhar. Na sincronização do PR roda a matriz, sem repetir o benchmark. Para demonstrar o resultado em cinco minutos, abrir os dois comentários, comparar os seriais e digests, verificar G26 e G29 e encerrar pela tabela de versão. A duração dessa demonstração é uma sugestão.
 
 ## Inventário e encerramento
 

@@ -75,11 +75,13 @@ variables { name = "cp-ecs-lab-mock" }
     return "\n".join(result)
 
 
-def test_revision(tmp, label, rev, rows):
+def test_revision(tmp, label, rev, rows, source=None):
     work = tmp / label
     (work / "tests").mkdir(parents=True)
     for file in ("main.tf", "versions.tf", ".terraform.lock.hcl"):
         (work / file).write_bytes(subprocess.check_output(["git","show",rev+":"+file],cwd=ROOT))
+    if source is not None:
+        (work / "main.tf").write_bytes(source)
     # Test-only data source, independent of the wrapper. Both providers are mocked.
     (work / "probe.tf").write_text('data "aws_partition" "test" {}\n')
     (work / "tests/cases.tftest.hcl").write_text(suite(rows))
