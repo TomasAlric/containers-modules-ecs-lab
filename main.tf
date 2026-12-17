@@ -24,6 +24,17 @@ variable "tags" {
   }
 }
 
+variable "fargate_weight" {
+  description = "Peso inteiro da estratégia padrão FARGATE."
+  type        = number
+  nullable    = false
+  default     = 1
+  validation {
+    condition     = var.fargate_weight >= 1 && var.fargate_weight <= 1000 && floor(var.fargate_weight) == var.fargate_weight
+    error_message = "O peso deve ser um inteiro entre 1 e 1000."
+  }
+}
+
 locals {
   providers = var.include_spot ? ["FARGATE", "FARGATE_SPOT"] : ["FARGATE"]
 }
@@ -43,7 +54,7 @@ module "cluster" {
   create_security_group            = false
   cluster_capacity_providers       = local.providers
   default_capacity_provider_strategy = {
-    FARGATE = { weight = 1, base = 0 }
+    FARGATE = { weight = var.fargate_weight, base = 0 }
   }
   tags = merge(var.tags, { ManagedBy = "ContainersProductsLab", LabRun = var.name, Product = "Containers Products" })
 }
@@ -58,4 +69,9 @@ output "cluster_arn" {
 
 output "associated_providers" {
   value = sort(flatten([for item in values(module.cluster.cluster_capacity_providers) : tolist(item.capacity_providers)]))
+}
+
+output "fargate_weight" {
+  description = "Peso configurado para FARGATE."
+  value       = var.fargate_weight
 }
