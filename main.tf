@@ -19,8 +19,8 @@ variable "tags" {
   default  = {}
   nullable = false
   validation {
-    condition     = alltrue([for key in keys(var.tags) : length(trimspace(key)) > 0])
-    error_message = "A chave da tag não pode ser vazia ou conter apenas espaços."
+    condition     = alltrue([for key in keys(var.tags) : length(key) > 0])
+    error_message = "A chave da tag não pode ser vazia."
   }
 }
 
