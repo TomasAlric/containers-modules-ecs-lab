@@ -18,6 +18,10 @@ variable "tags" {
   type     = map(string)
   default  = {}
   nullable = false
+  validation {
+    condition     = alltrue([for key in keys(var.tags) : length(key) > 0])
+    error_message = "A chave da tag não pode ser vazia."
+  }
 }
 
 locals {
