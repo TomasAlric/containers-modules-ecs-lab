@@ -155,6 +155,38 @@ class TestLab(unittest.TestCase):
             p=plan("upgrade")
             p["resource_changes"][1]["address"]=bad
             with self.assertRaises(SystemExit): c.check_plan(p,"upgrade")
+    def test_destroy_only_accepts_the_known_unresolved_input_checks(self):
+        checks = [
+            {"address": {"kind": "var", "name": name, "module": "module.ecs",
+                         "to_display": f"module.ecs.var.{name}"}, "status": "unknown"}
+            for name in ("name", "tags", "fargate_weight")
+        ]
+        checks.append({"address": {"kind": "var", "name": "wrapper_sha", "to_display": "var.wrapper_sha"},
+                       "status": "unknown"})
+        destroy = {**plan("delete"), "checks": checks}
+        self.assertEqual(c.check_plan(destroy, "delete", c.MANAGED),
+                         {addr: ["delete"] for addr in c.MANAGED})
+        for phase in ("create", "compatible"):
+            with self.subTest(phase=phase), self.assertRaises(SystemExit):
+                c.check_plan({**plan("create"), "checks": checks}, phase)
+        for refused in [
+            {"address": {"kind": "var", "name": "region", "to_display": "var.region"}, "status": "unknown"},
+            {"address": {**checks[0]["address"], "module": "module.ecs.module.cluster"}, "status": "unknown"},
+            {"address": {**checks[0]["address"], "name": "other"}, "status": "unknown"},
+            {"address": {**checks[0]["address"], "name": "invalid.name",
+                         "to_display": "module.ecs.var.invalid.name"}, "status": "unknown"},
+            {"address": checks[0]["address"], "status": "fail"},
+            {"address": checks[0]["address"], "status": "error"},
+            {"address": checks[0]["address"], "status": "unknown", "instances": [{"status": "fail"}]},
+            {"address": checks[0]["address"], "status": "unknown", "instances": [{"status": "unknown"}]},
+            {"address": {"kind": "check", "to_display": "var.wrapper_sha"}, "status": "unknown"},
+        ]:
+            with self.subTest(refused=refused), self.assertRaises(SystemExit):
+                c.check_plan({**destroy, "checks": [refused]}, "delete", c.MANAGED)
+        with self.assertRaises(SystemExit):
+            c.check_plan(destroy, "delete", {c.CLUSTER})
+
+
     def test_cleanup_rejects_update(self):
         self.assertEqual(set(c.check_plan(plan("delete"),"delete",c.MANAGED)),c.MANAGED)
         with self.assertRaises(SystemExit): c.check_plan(plan("upgrade"),"delete",c.MANAGED)
