@@ -1,0 +1,78 @@
+name: ECS Release Please
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        type: choice
+        options: [identity, reconcile, publish]
+        required: true
+      pr:
+        description: Número do Release PR integrado e aprovado
+        type: string
+      approved_head:
+        description: Head aprovado do Release PR
+        type: string
+      approved_tree:
+        description: Árvore aprovada e certificada
+        type: string
+      approved_merge:
+        description: Commit squash que integrou a árvore aprovada
+        type: string
+      approved_tag:
+        description: Versão estável aprovada
+        type: string
+      certification_run:
+        description: Run que certificou a árvore acumulada na AWS
+        type: string
+      certification_attempt:
+        description: Tentativa certificada
+        type: string
+
+permissions: {}
+concurrency:
+  group: ecs-release-management
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: >-
+      vars.ECS_RELEASE_ENABLED == 'true' && github.repository_id == '1498701422' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+        (github.event_name == 'workflow_dispatch' && github.actor_id == '82914085' && github.run_attempt == 1))
+    environment: release
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+      id-token: write
+    env:
+      PUBLICATION_ENVIRONMENT: release
+      RELEASE_ENABLED: ${{ vars.ECS_RELEASE_ENABLED }}
+      GH_PROMPT_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Carregar kit fixado
+        run: bash scripts/release/load-kit.sh
+      - name: Conferir a revisão e autorizações com token de leitura
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release/manage.cjs preflight
+      - name: Assumir a role de publicação
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.LAB_AWS_ACCOUNT }}:role/ContainersModulesEcsRelease-1498701422
+          role-session-name: ecs-release-${{ github.run_id }}
+          aws-region: us-east-1
+          allowed-account-ids: ${{ secrets.LAB_AWS_ACCOUNT }}
+          mask-aws-account-id: true
+          role-duration-seconds: 900
+      - name: Recuperar PAT e executar operação autorizada
+        run: node scripts/release/secret.cjs

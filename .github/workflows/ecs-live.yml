@@ -7,8 +7,14 @@ on:
         description: Operação no laboratório pessoal
         type: choice
         required: true
-        options: [identity, denied, probe, lock, greenfield, certify, recovery, cleanup]
+        options: [identity, denied, probe, lock, stable_greenfield, greenfield, certify, consume, recovery, cleanup]
         default: probe
+      region:
+        description: Região do cluster. Use sa-east-1 para recuperar state histórico.
+        type: choice
+        options: [us-east-1, sa-east-1]
+        default: us-east-1
+        required: true
       baseline_sha:
         description: SHA anterior da main para upgrade opcional
         type: string
@@ -59,7 +65,7 @@ jobs:
   offline:
     if: >-
       github.repository_id == '1498701422' && github.ref == 'refs/heads/main' &&
-      github.actor_id == '82914085' && contains(fromJSON('["certify","greenfield","recovery"]'), inputs.mode)
+      github.actor_id == '82914085' && contains(fromJSON('["certify","greenfield","recovery","stable_greenfield","consume"]'), inputs.mode)
     permissions:
       contents: read
     runs-on: ubuntu-latest
@@ -85,12 +91,16 @@ jobs:
     timeout-minutes: 25
     permissions:
       contents: read
+      actions: read
       id-token: write
     env:
       TF_IN_AUTOMATION: "true"
       CHECKPOINT_DISABLE: "1"
       AWS_EC2_METADATA_DISABLED: "true"
       AWS_PAGER: ""
+      LAB_WORKLOAD_REGION: ${{ inputs.region }}
+      KIT_REPOSITORY: TomasAlric/terraform-module-release-please-poc
+      KIT_REVISION: 8a804bd3ac83b182ffa04fc38e35b5cb58dfbc39
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -104,17 +114,21 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+      - name: Preparar resolvedor da versão estável
+        if: inputs.mode == 'consume' || inputs.mode == 'stable_greenfield'
+        run: bash scripts/release/load-kit.sh
       - uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708
         with:
           role-to-assume: arn:aws:iam::${{ secrets.LAB_AWS_ACCOUNT }}:role/ContainersModulesEcsLab-1498701422
           role-session-name: ecs-lab-${{ github.run_id }}
-          aws-region: sa-east-1
+          aws-region: ${{ inputs.region }}
           allowed-account-ids: ${{ secrets.LAB_AWS_ACCOUNT }}
           mask-aws-account-id: true
           role-duration-seconds: 1800
       - name: Validar conta, plano, cluster e limpeza
         env:
           MODE: ${{ inputs.mode }}
+          GH_TOKEN: ${{ github.token }}
           BASELINE_SHA: ${{ inputs.baseline_sha }}
           LAB_AWS_ACCOUNT: ${{ secrets.LAB_AWS_ACCOUNT }}
           LAB_STATE_BUCKET: ${{ secrets.LAB_STATE_BUCKET }}

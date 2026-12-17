@@ -23,8 +23,8 @@ variable "wrapper_sha" {
   type  = string
   const = true
   validation {
-    condition     = can(regex("^[a-f0-9]{40}$", var.wrapper_sha))
-    error_message = "O executor deve resolver a referência para um commit SHA completo antes do init."
+    condition     = can(regex("^([a-f0-9]{40}|v[0-9]+[.][0-9]+[.][0-9]+)$", var.wrapper_sha))
+    error_message = "Use o SHA completo ou a tag de release oficial que o executor conferiu."
   }
 }
 variable "name" {
@@ -38,8 +38,17 @@ variable "lab_account_id" {
   }
 }
 
+variable "region" {
+  type    = string
+  default = "us-east-1"
+  validation {
+    condition     = contains(["us-east-1", "sa-east-1"], var.region)
+    error_message = "Use a região padrão ou a região histórica de recuperação."
+  }
+}
+
 provider "aws" {
-  region              = "sa-east-1"
+  region              = var.region
   allowed_account_ids = [var.lab_account_id]
 }
 variable "include_spot" {

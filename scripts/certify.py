@@ -1,7 +1,8 @@
 """Manual GitHub Actions lab for one empty ECS cluster. Never logs state or plan."""
-import hashlib,json,os,re,subprocess,time
+import hashlib,json,os,re,shutil,subprocess,tempfile,time
 from pathlib import Path
-from bootstrap import REGION,NAME,ROLE,RID,REPO,KEY,require
+from bootstrap import REGION as BACKEND_REGION
+from bootstrap import NAME,ROLE,RID,REPO,KEY,require
 ROOT=Path(__file__).resolve().parents[1]
 CWD=ROOT/"examples/consumer"
 ADDR="module.ecs.module.cluster."
@@ -9,17 +10,48 @@ CLUSTER=ADDR+"aws_ecs_cluster.this[0]"
 CAPACITY=ADDR+"aws_ecs_cluster_capacity_providers.this[0]"
 SLEEP=ADDR+"time_sleep.this[0]"
 MANAGED={CLUSTER,CAPACITY,SLEEP}
+PROVIDERS={
+    CLUSTER:("aws_ecs_cluster","registry.terraform.io/hashicorp/aws"),
+    CAPACITY:("aws_ecs_cluster_capacity_providers","registry.terraform.io/hashicorp/aws"),
+    SLEEP:("time_sleep","registry.terraform.io/hashicorp/time"),
+}
+DATA_TYPES={"aws_region","aws_partition","aws_caller_identity","aws_iam_policy_document"}
+TF_ENV={
+    "PATH","HOME","TMPDIR","LANG","LC_ALL","TF_IN_AUTOMATION","CHECKPOINT_DISABLE",
+    "TF_VAR_lab_account_id","TF_VAR_name","TF_VAR_region","TF_VAR_include_spot","TF_VAR_fargate_weight",
+    "TF_VAR_wrapper_sha","AWS_REGION","AWS_DEFAULT_REGION","AWS_ACCESS_KEY_ID","AWS_SECRET_ACCESS_KEY",
+    "AWS_SESSION_TOKEN","AWS_EC2_METADATA_DISABLED",
+}
 WRAPPER_URL=f"https://github.com/{REPO}.git"
 UPSTREAM_URL="https://github.com/terraform-aws-modules/terraform-aws-ecs"
 UPSTREAM_SHA="19e7a5dec5a2f5d052c7896654c9fd512e4ea0c8"
 UPSTREAM_TREE="0b5246ecc9d31b9129d1e5def9c1a8a6b2e29811"
 PRODUCT="Containers Products"
+REGION="us-east-1"
+NONDEFAULT_WEIGHT=2
+
+
+def workload_region():
+    region=os.environ.get("LAB_WORKLOAD_REGION", REGION)
+    require(region in {REGION,BACKEND_REGION},"Região fora do laboratório")
+    return region
+
+
+def configured_weight():
+    value=os.environ.get("TF_VAR_fargate_weight", "1")
+    require(value in {"1",str(NONDEFAULT_WEIGHT)},"Peso fora da cobertura aprovada")
+    return int(value)
+
 
 def owner_tags(name):
     return {"ManagedBy":"ContainersProductsLab","LabRun":name}
 
 def run(*cmd,cwd=CWD,codes=(0,)):
-    p=subprocess.run(cmd,cwd=cwd,capture_output=True,text=True)
+    opts={}
+    if cmd[0]=="terraform":
+        opts["env"]={k:v for k,v in os.environ.items() if k in TF_ENV}
+        opts["env"]["GIT_TERMINAL_PROMPT"]="0"
+    p=subprocess.run(cmd,cwd=cwd,capture_output=True,text=True,**opts)
     if p.returncode not in codes:
         # Do not emit Terraform state, plans or API output on public runners.
         code=re.search(r'AccessDenied(?:Exception)?|InvalidClientTokenId|ResourceNotFoundException|ExpiredToken|Error acquiring the state lock|NoSuchBucket|Forbidden|InvalidParameterException|ClusterNotFoundException|ClientException|BucketRegionError|UnsupportedOperationException|InvalidConfigurationException|not authorized to perform: [\w:]+',p.stderr)
@@ -27,13 +59,17 @@ def run(*cmd,cwd=CWD,codes=(0,)):
     return p.stdout.strip()
 
 def api(*args):
-    return json.loads(run("aws",*args,"--region",REGION,"--output","json"))
+    return json.loads(run("aws",*args,"--region",workload_region(),"--output","json"))
 
 def tf(*args):
     return run("terraform",*args)
 
-def status():
-    result=api("ecs","describe-clusters","--clusters",NAME,"--include","TAGS","SETTINGS")
+def status(region=None):
+    args=("ecs","describe-clusters","--clusters",NAME,"--include","TAGS","SETTINGS")
+    region=region or workload_region()
+    result=api(*args) if region==workload_region() else json.loads(
+        run("aws",*args,"--region",region,"--output","json"))
+    expected=os.environ["EXPECTED_ARN"].replace(":"+workload_region()+":",":"+region+":",1)
     failures=result.get("failures",[])
     items=result.get("clusters",[])
     if not items:
@@ -42,7 +78,7 @@ def status():
         return None
     require(len(items)==1 and not failures,"Resposta ECS inesperada")
     c=items[0]
-    require(c["clusterArn"]==os.environ["EXPECTED_ARN"],"Identidade do cluster divergente")
+    require(c["clusterArn"]==expected,"Identidade do cluster divergente")
     require(all(c[k]==0 for k in ["runningTasksCount","pendingTasksCount","activeServicesCount","registeredContainerInstancesCount"]),"Cluster não está vazio. Intervenção manual necessária.")
     if c["status"]=="INACTIVE":
         print("API ECS: INACTIVE",flush=True)
@@ -58,7 +94,7 @@ def verify(spot,product):
                 {t["key"]:t["value"] for t in c["tags"]}.get("Product")==product and
                 sorted(c["capacityProviders"])==(["FARGATE","FARGATE_SPOT"] if spot else ["FARGATE"])):
             strategy=c["defaultCapacityProviderStrategy"]
-            require(len(strategy)==1 and strategy[0]["capacityProvider"]=="FARGATE" and strategy[0].get("base",0)==0 and strategy[0]["weight"]==1,"Estratégia padrão divergente")
+            require(len(strategy)==1 and strategy[0]["capacityProvider"]=="FARGATE" and strategy[0].get("base",0)==0 and strategy[0]["weight"]==configured_weight(),"Estratégia padrão divergente")
             require(any(s["name"]=="containerInsights" and s["value"]=="disabled" for s in c["settings"]),"Configuração de insights divergente")
             return
         time.sleep(5)
@@ -83,12 +119,18 @@ def verify_upstream(root,key):
             "Módulo upstream divergente")
     check_git(checkout,UPSTREAM_URL,UPSTREAM_SHA,UPSTREAM_TREE)
 
-def select(sha,spot):
-    os.environ.update(TF_VAR_wrapper_sha=sha,TF_VAR_include_spot=str(spot).lower())
+def select(sha,spot,tag=None):
+    require(not tag or re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+",tag),"Tag inválida")
+    ref=tag or sha
+    if tag:
+        # Check out the official remote tag in the consumer, then verify the exact commit it resolved to.
+        run("git","fetch","--quiet","--no-tags",WRAPPER_URL,"refs/tags/"+tag,cwd=ROOT)
+        require(run("git","rev-parse","FETCH_HEAD^{commit}",cwd=ROOT)==sha,"Tag remota mudou")
+    os.environ.update(TF_VAR_wrapper_sha=ref,TF_VAR_include_spot=str(spot).lower())
     tf("init","-input=false","-lockfile=readonly","-backend-config=bucket="+os.environ["LAB_STATE_BUCKET"])
     entry=installed(CWD,"ecs")
     checkout=CWD/".terraform/modules/ecs"
-    require(entry["Source"]==f"git::{WRAPPER_URL}?ref={sha}" and CWD/entry["Dir"]==checkout,"Wrapper divergente")
+    require(entry["Source"]==f"git::{WRAPPER_URL}?ref={ref}" and CWD/entry["Dir"]==checkout,"Wrapper divergente")
     check_git(checkout,WRAPPER_URL,sha,run("git","rev-parse",sha+"^{tree}",cwd=ROOT))
     verify_upstream(CWD,"ecs.cluster")
     tf("validate","-no-color")
@@ -126,6 +168,8 @@ def read_state(owned):
     for resource in state["resources"]:
         if resource["mode"]=="data": continue
         for item in resource["instances"]:
+            region = item.get("attributes", {}).get("region")
+            require(not region or region==workload_region(),"State pertence a outra região")
             address=f'{resource.get("module")}.{resource["type"]}.{resource["name"]}[{item.get("index_key")}]'
             require(address in owned and address not in ids,"Objeto desconhecido no state")
             check_identity(address,item["attributes"])
@@ -145,7 +189,7 @@ def check_capacity(values,spot,name=NAME):
     expected=["FARGATE","FARGATE_SPOT"] if spot else ["FARGATE"]
     require(values.get("cluster_name")==name and sorted(values.get("capacity_providers") or [])==expected,
             "Nome ou associação de capacidade inesperados")
-    require(values.get("default_capacity_provider_strategy")==[{"capacity_provider":"FARGATE","weight":1,"base":0}],
+    require(values.get("default_capacity_provider_strategy")==[{"capacity_provider":"FARGATE","weight":configured_weight(),"base":0}],
             "Estratégia padrão inesperada")
 
 def has_unknown(value):
@@ -154,12 +198,16 @@ def has_unknown(value):
     return value is True
 
 def complete_plan(plan,phase):
-    require(phase in {"create","upgrade","spot","delete","noop","output"},"Fase inválida")
+    require(phase in {"create","upgrade","spot","delete","noop","output","compatible"},"Fase inválida")
     require(plan.get("complete") is True and plan.get("errored") is False
-            and plan.get("applyable") is (phase!="noop"),
+            and isinstance(plan.get("applyable"),bool)
+            and (phase=="compatible" or plan["applyable"] is (phase!="noop")),
             "Plano incompleto ou não aplicável")
     require(not plan.get("resource_drift") and not plan.get("deferred_changes"),"Drift ou ações adiadas")
     require(not plan.get("action_invocations"),"Ação adicional não permitida")
+    require(isinstance(plan.get("resource_changes"),list)
+            and all(row.get("status")=="pass" for row in plan.get("checks", [])),
+            "Validação ou inventário do plano inconclusivo")
 
 
 def compatible_outputs(plan,phase):
@@ -174,13 +222,14 @@ def compatible_outputs(plan,phase):
                 and change.get("before") is None and type(change.get("after")) is int
                 and change["after"]==1,"Mudança de output fora do contrato")
         updates.add(name)
-    require(updates==({"fargate_weight"} if phase=="output" else set()),"Efeito de output divergente")
+    if phase!="compatible":
+        require(updates==({"fargate_weight"} if phase=="output" else set()),"Efeito de output divergente")
+    return updates
 
 
 def check_plan(plan,phase,owned=None):
     complete_plan(plan,phase)
-    if phase in {"noop","output"}:
-        compatible_outputs(plan,phase)
+    outputs=compatible_outputs(plan,phase) if phase in {"noop","output","compatible"} else set()
     changes={}
     seen=set()
     for r in plan.get("resource_changes",[]):
@@ -191,14 +240,20 @@ def check_plan(plan,phase,owned=None):
             require(action==["no-op"] and not has_unknown(change.get("after_unknown")),
                     "A revisão compatível não pode alterar infraestrutura")
         if r["mode"]=="data":
-            require(action in [["read"],["no-op"]],"Operação de leitura inesperada")
+            require(action in [["read"],["no-op"]] and a.startswith(ADDR+"data.")
+                    and r.get("type") in DATA_TYPES
+                    and r.get("provider_name")=="registry.terraform.io/hashicorp/aws",
+                    "Operação de leitura inesperada")
             continue
         require(r["mode"]=="managed" and a in MANAGED and a not in seen,"Endereço não autorizado")
+        require((r.get("type"),r.get("provider_name"))==PROVIDERS[a],"Tipo ou provider divergente")
         seen.add(a)
-        require(not r.get("previous_address") and change.get("importing") is None,"Migração requer revisão")
+        require(not r.get("previous_address") and not r.get("deposed") and change.get("importing") is None
+                and not change.get("generated_config"),"Migração requer revisão")
         before,after=change.get("before"),change.get("after")
         if phase=="delete":
             require(action==["delete"] and before and after is None,"Plano de cleanup divergente")
+            require(a==SLEEP or before.get("region") in {None,workload_region()},"Região do state inesperada")
             check_identity(a,before)
         else:
             require(isinstance(after,dict),"Valores planejados ausentes")
@@ -207,7 +262,7 @@ def check_plan(plan,phase,owned=None):
             require(isinstance(unknown,dict) and not any(has_unknown(v) for k,v in unknown.items()
                     if k not in {"id","arn","tags_all","region"}),"Atributos do plano desconhecidos")
             if a in {CLUSTER,CAPACITY}:
-                require(after.get("region") in {None,REGION},"Região do plano inesperada")
+                require(after.get("region") in {None,workload_region()},"Região do plano inesperada")
             if a==CLUSTER: check_cluster(after)
             if a==CAPACITY: check_capacity(after,phase=="spot")
             if a==SLEEP: require(after.get("create_duration")=="20s","Espera inesperada")
@@ -218,7 +273,10 @@ def check_plan(plan,phase,owned=None):
                 check_identity(a,before)
                 if action==["no-op"]:
                     require(before==after,"No-op inconsistente")
-                elif a==CLUSTER and phase=="upgrade":
+                    if phase=="compatible":
+                        require(not has_unknown(unknown),"No-op com atributo desconhecido")
+                elif a==CLUSTER and phase in {"upgrade","compatible"}:
+                    require(action==["update"],"Somente atualização in-place")
                     check_cluster(before)
                     require(before["tags"]==owner_tags(NAME) and after["tags"]=={**before["tags"],"Product":PRODUCT},
                             "Upgrade deve acrescentar somente Product")
@@ -230,22 +288,50 @@ def check_plan(plan,phase,owned=None):
                     check_capacity(before,False)
                     require(after=={**before,"capacity_providers":after["capacity_providers"]},
                             "Spot altera atributos além dos capacity providers")
+                else:
+                    require(False,"Operação sem política revisada")
         if action!=["no-op"]: changes[a]=action
     require(seen==(owned if phase=="delete" else MANAGED),"Inventário do plano divergente")
     if phase=="create":
         require(changes=={k:["create"] for k in MANAGED},"Greenfield inesperado")
     if phase=="upgrade": require(changes=={CLUSTER:["update"]},"Upgrade funcional exige a alteração de Product")
     if phase=="spot": require(changes=={CAPACITY:["update"]},"Spot deve alterar somente a associação")
+    if phase=="compatible":
+        require(plan["applyable"]==bool(changes or outputs),"Aplicabilidade divergente do impacto")
     return changes
 
-def stage(phase,owned=None):
+
+def effect(plan, phase, changes, digest):
+    # Summarize allowlisted actions and attribute names, never values or plan/state.
+    operations={op:list(changes.values()).count([op]) for op in ("create","update","delete")}
+    operations["replace"]=0
+    updates = {a for a,c in changes.items() if c==["update"]}
+    attributes = {}
+    if CLUSTER in updates:
+        attributes[CLUSTER]=["tags.Product"]
+    if CAPACITY in updates:
+        attributes[CAPACITY]=["capacity_providers"]
+    outputs={}
+    if phase in {"noop","output","compatible"}:
+        outputs={name:plan["output_changes"][name]["actions"][0] for name in compatible_outputs(plan, phase)}
+    return {"operations":operations,"attributes":attributes,"outputs":outputs,"sha256":digest,
+            "applied":False,"idempotent":False}
+
+
+def stage(phase,owned=None,report=None):
     path=CWD/"plan.bin"
     try:
         tf("plan","-input=false","-lock-timeout=45s","-out=plan.bin",*(["-destroy"] if phase=="delete" else []))
         digest=hashlib.sha256(path.read_bytes()).hexdigest()
         plan=json.loads(tf("show","-json","plan.bin"))
         changes=check_plan(plan,phase,owned)
-        print(phase,changes,"SHA256",digest,flush=True)
+        result=effect(plan,phase,changes,digest)
+        if report is not None:
+            report.update(result)
+        observed=phase
+        if phase=="compatible" and not changes:
+            observed="output" if result["outputs"] else "noop"
+        print(observed,changes,"SHA256",digest,flush=True)
         if phase in {"upgrade","spot"}:
             print("Atributo autorizado", "tags.Product" if phase=="upgrade" else "capacity_providers",
                   "sem substituições ou exclusões",flush=True)
@@ -256,15 +342,18 @@ def stage(phase,owned=None):
             current=run("git","ls-remote","--exit-code",WRAPPER_URL,"refs/heads/main",cwd=ROOT)
             require(current.split()[0]==os.environ["GITHUB_SHA"],"A main mudou durante a validação")
         require(hashlib.sha256(path.read_bytes()).hexdigest()==digest,"Plano alterado")
-        if phase=="noop":
+        if observed=="noop":
             print("No-op confirmado. Nenhum apply necessário.",flush=True)
-            return PRODUCT
-        if phase=="output":
-            print("Somente output fargate_weight, sem operação de infraestrutura",flush=True)
-        require(changes or phase=="output","Apply sem mudança")
-        tf("apply","-input=false","-lock-timeout=45s","plan.bin")
-        require(hashlib.sha256(path.read_bytes()).hexdigest()==digest,"Binário mudou durante o apply")
-        print("Apply confirmado com o mesmo binário",digest,flush=True)
+        else:
+            if observed=="output":
+                print("Somente output fargate_weight, sem operação de infraestrutura",flush=True)
+            require(changes or observed=="output","Apply sem mudança")
+            tf("apply","-input=false","-lock-timeout=45s","plan.bin")
+            require(hashlib.sha256(path.read_bytes()).hexdigest()==digest,"Binário mudou durante o apply")
+            if report is not None:
+                report["applied"]=True
+            print("Apply confirmado com o mesmo binário",digest,flush=True)
+
         if phase!="delete":
             cluster=next(r for r in plan["resource_changes"] if r["address"]==CLUSTER)
             return cluster["change"]["after"]["tags"].get("Product")
@@ -279,7 +368,7 @@ def validate(spot,product):
     require(arn==os.environ["EXPECTED_ARN"],"ARN do state divergente")
     tf("plan","-input=false","-detailed-exitcode","-lock-timeout=45s")
     print("AWS, ARN e idempotência confirmados. Serial",state["serial"],flush=True)
-    print("ECS ACTIVE vazio, estratégia FARGATE base 0 peso 1, Insights desativado,",
+    print(f"ECS ACTIVE vazio, estratégia FARGATE base 0 peso {configured_weight()}, Insights desativado,",
           "Spot",spot,"Product",product or "ausente",flush=True)
     return state["lineage"],arn,ids,state["serial"]
 
@@ -304,7 +393,7 @@ def lock_probe():
     import signal
     def object_version(key):
         args=["aws","s3api","head-object","--bucket",os.environ["LAB_STATE_BUCKET"],
-              "--key",key,"--region",REGION]
+              "--key",key,"--region",BACKEND_REGION]
         result=subprocess.run(args,capture_output=True,text=True,timeout=15)
         if not result.returncode:
             metadata=json.loads(result.stdout)
@@ -340,44 +429,128 @@ def compare_identity(initial,final):
     require(final[3]>initial[3],"Serial não avançou na atualização")
     print("Lineage, ARN e três IDs preservados. Serial",initial[3],"→",final[3],flush=True)
 
-def candidate():
-    from pr.review import authorized, configuration
-    review=authorized()
-    stable,head=review["stable"],review["head"]
-    blob=run("git","rev-parse",head+":main.tf",cwd=ROOT)
-    expectation=configuration("profiles")["approved"][blob]["expect"]
+def available():
+    require(not inventory() and status() is None,"Ambiente ocupado ou state de ciclo anterior")
+    other=BACKEND_REGION if workload_region()==REGION else REGION
+    require(status(other) is None,"Cluster ainda ativo na outra região")
+
+
+def installation(sha, select_revision, evidence, authenticate):
+    authenticate()
+    select_revision(sha)
+    available()
+    initial=None
+    try:
+        create={}
+        initial=validate(False,stage("create",report=create))
+        evidence.update(create={**create,"idempotent":True})
+        return initial
+    except BaseException:
+        cleanup(sha,initial[0] if initial else None)
+        raise
+
+
+def fresh_cycle(sha, select_revision, authenticate):
+    evidence={}
+    begin=time.monotonic()
+    state=installation(sha,select_revision,evidence,authenticate)
+    cleanup(sha,state[0])
+    return dict(evidence,cleanup=True,seconds=round(time.monotonic()-begin))
+
+
+def upgrade_cycle(stable,head,select_revision,authenticate):
+    evidence={}
+    begin=time.monotonic()
     files=[CWD/"main.tf",CWD/".terraform.lock.hcl"]
     original=[p.read_bytes() for p in files]
-    for scenario,first in [("Greenfield",head),("Brownfield",stable)]:
-        authorized()
-        select(first,False)
-        require(not inventory() and status() is None,"Ambiente ocupado")
-        selected=first
-        lineage=None
+    initial=installation(stable,select_revision,evidence,authenticate)
+    settings={k:os.environ.get(k) for k in ("TF_VAR_lab_account_id","TF_VAR_name","TF_VAR_region",
+                                            "TF_VAR_include_spot","TF_VAR_fargate_weight","LAB_STATE_BUCKET")}
+    selected=stable
+    try:
+        authenticate()
+        select_revision(head)
+        selected=head
+        require([p.read_bytes() for p in files]==original
+                and settings=={k:os.environ.get(k) for k in settings},
+                "HCL, lockfile, inputs ou backend alterados")
+        upgrade={}
+        final=validate(False,stage("compatible",report=upgrade))
+        if upgrade["applied"]:
+            compare_identity(initial,final)
+        else:
+            require(initial==final,"State mudou durante no-op")
+        if upgrade["outputs"]:
+            require(tf("output","-json","fargate_weight")=="1","Output divergente")
+        evidence.update(upgrade={**upgrade,"idempotent":True},identity={"lineage":True,"ids":3,"arn":True},
+                        serial=[initial[3],final[3]])
+    finally:
+        cleanup(selected,initial[0])
+    return dict(evidence,cleanup=True,seconds=round(time.monotonic()-begin))
+
+
+def weighted_cycle(head,authenticate):
+    global CWD
+    original=CWD
+    with tempfile.TemporaryDirectory(prefix="ecs-weighted-") as temporary:
         try:
-            initial=validate(False,stage("create"))
-            lineage=initial[0]
-            if scenario=="Brownfield":
-                authorized()
-                select(head,False)
-                selected=head
-                require([p.read_bytes() for p in files]==original,"Consumidor divergente")
-                final=validate(False,stage(expectation))
-                if expectation=="noop":
-                    require(initial==final,"State mudou durante no-op")
-                else:
-                    compare_identity(initial,final)
-                    require(tf("output","-json","fargate_weight")=="1","Output divergente")
+            CWD=Path(temporary)
+            for name in ("main.tf",".terraform.lock.hcl"):
+                shutil.copyfile(original/name,CWD/name)
+            for name in ("variables.tf","weight_override.tf"):
+                shutil.copyfile(ROOT/"examples/consumer-weighted"/name,CWD/name)
+            os.environ["TF_VAR_fargate_weight"]=str(NONDEFAULT_WEIGHT)
+            result=fresh_cycle(head,lambda sha:select(sha,False),authenticate)
+            return dict(result,weight=NONDEFAULT_WEIGHT)
         finally:
-            cleanup(selected,lineage)
-        print(scenario,"PASS com limpeza",flush=True)
-    authorized()
+            os.environ.pop("TF_VAR_fargate_weight",None)
+            CWD=original
+
+
+def candidate():
+    from pr.review import authorized
+    review=authorized()
+    stable,head=review["stable"],review["head"]
+    def select_revision(sha):
+        select(sha,False)
+    scenarios={"greenfield":fresh_cycle(head,select_revision,authorized),
+               "brownfield":upgrade_cycle(stable,head,select_revision,authorized)}
+    if os.environ["APPROVED_SCENARIO"]=="nondefault":
+        scenarios["nondefault"]=weighted_cycle(head,authorized)
+    require(authorized()==review,"Proposta mudou após cleanup")
+    record={key:review[key] for key in ("head","base","tree","merge","stable","policy","ticket","ci")}
+    record.update(schema=1,kind=review["scope"],pr=review["number"],metadata=review["release_metadata"],
+                  run=int(os.environ["GITHUB_RUN_ID"]),attempt=int(os.environ["GITHUB_RUN_ATTEMPT"]),
+                  region=workload_region(),scenarios=scenarios,
+                  tools={"terraform":json.loads(tf("version","-json"))["terraform_version"],"aws":"6.75.0","time":"0.14.2",
+                         "lock_sha256":hashlib.sha256((CWD/".terraform.lock.hcl").read_bytes()).hexdigest()},
+                  upstream={"commit":UPSTREAM_SHA,"tree":UPSTREAM_TREE})
+    require(record["tools"]["terraform"]=="1.17.3","Versão inesperada")
+    (Path(os.environ["RUNNER_TEMP"])/"ecs-evidence.json").write_text(json.dumps(record,sort_keys=True)+"\n")
+
+
+def consume_official(base):
+    from pr.review import api as github, configuration, stable_anchor
+    current=stable_anchor(base)
+    previous=configuration("brownfield")
+    require(current["commit"]!=previous["commit"],"Falta release nova certificada")
+    official=github("releases/tags/"+previous["tag"])
+    require(official["id"]==previous["release_id"] and not official["prerelease"] and not official["draft"]
+            and run("git","rev-parse",previous["commit"]+"^{tree}",cwd=ROOT)==previous["tree"],"Estável anterior mudou")
+    tags={previous["commit"]:previous["tag"],current["commit"]:current["tag"]}
+    def selected(sha):
+        select(sha,False,tags[sha])
+    def authenticate():
+        require(stable_anchor(base)==current,"Release oficial mudou")
+    fresh_cycle(current["commit"],selected,authenticate)
+    upgrade_cycle(previous["commit"],current["commit"],selected,authenticate)
+    print("Estável publicada consumida por tag em Greenfield e Brownfield com cleanup",flush=True)
 
 
 def main():
     e=os.environ
     mode=e["MODE"]
-    require(mode in {"candidate","probe","certify","greenfield","recovery","lock","cleanup"} and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REF")=="refs/heads/main" and e.get("GITHUB_REPOSITORY")==REPO and e.get("GITHUB_REPOSITORY_ID")==RID,"Contexto inválido")
+    require(mode in {"candidate","probe","certify","greenfield","stable_greenfield","consume","recovery","lock","cleanup"} and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("GITHUB_REF")=="refs/heads/main" and e.get("GITHUB_REPOSITORY")==REPO and e.get("GITHUB_REPOSITORY_ID")==RID,"Contexto inválido")
     sha=e["GITHUB_SHA"]
     base=e.get("BASELINE_SHA") or sha
     require(not e.get("BASELINE_SHA") or base!=sha,"O SHA de baseline deve ser anterior à candidata")
@@ -386,20 +559,29 @@ def main():
     if base!=sha:
         require(base in run("git","rev-list","--first-parent",sha,cwd=ROOT).splitlines(),"A baseline precisa ser uma revisão anterior da main")
     require(not e.get("BASELINE_SHA") or mode=="certify","Baseline permitida apenas em certify")
-    require(e.get("AWS_REGION")==REGION and e.get("AWS_DEFAULT_REGION")==REGION,"Região divergente")
+    region=workload_region()
+    require(e.get("AWS_REGION")==region and e.get("AWS_DEFAULT_REGION")==region,"Região divergente")
     identity=api("sts","get-caller-identity")
     account=e["LAB_AWS_ACCOUNT"]
     require(re.fullmatch("[0-9]{12}",account) and identity["Account"]==account and identity["Arn"].startswith(f"arn:aws:sts::{account}:assumed-role/{ROLE}/"),"Conta ou role divergente")
     require(e["LAB_STATE_BUCKET"]==f"cp-ecs-state-{RID}-{account}","Bucket inesperado")
-    e.update(TF_VAR_lab_account_id=account,TF_VAR_name=NAME,EXPECTED_ARN=f"arn:aws:ecs:{REGION}:{account}:cluster/{NAME}")
-    print("STS confirmou conta e role esperadas em",REGION,flush=True)
+    e.pop("TF_VAR_fargate_weight",None)
+    e.update(TF_VAR_lab_account_id=account,TF_VAR_name=NAME,TF_VAR_region=region,
+             EXPECTED_ARN=f"arn:aws:ecs:{region}:{account}:cluster/{NAME}")
+    print("STS confirmou conta e role esperadas em",region,flush=True)
     if mode=="candidate":
         return candidate()
     if mode=="cleanup":
         cleanup(sha)
         return
+    if mode=="consume":
+        return consume_official(sha)
+    if mode=="stable_greenfield":
+        from pr.review import stable_anchor
+        stable=stable_anchor(sha)
+        return fresh_cycle(stable["commit"],lambda rev:select(rev,False,stable["tag"]),lambda:None)
     select(base,False)
-    require(not inventory() and status() is None,"Existe ambiente anterior. Confira o state antes de prosseguir.")
+    available()
     print("STS, backend e disponibilidade do nome verificados",flush=True)
     if mode=="probe": return
     if mode=="lock":
