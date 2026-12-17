@@ -9,6 +9,13 @@ from pathlib import Path
 
 REPO = "TomasAlric/containers-modules-ecs-lab"
 OWNER = 82914085
+SHA = re.compile(r"[a-f0-9]{40}")
+RELEASE_BRANCH = "release-please--branches--main"
+RELEASE_FILES = {".release-please-manifest.json", "CHANGELOG.md"}
+# ECMAScript String.trim uses this explicit set. The publication gate checks the
+# digest with the same trim semantics and UTF-8 serialization as the shared kit.
+JS_WHITESPACE = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002"
+JS_WHITESPACE += "\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff"
 REPOSITORY_ID = 1498701422
 
 
@@ -43,6 +50,66 @@ def classify(base, head):
     mode, kind, blob = git("ls-tree", head, "--", "main.tf").split()[:3]
     ensure((mode, kind) == ("100644", "blob"), "Modo de arquivo inesperado")
     return policy["approved"].get(blob, {}).get("profile", "unreviewed")
+
+
+def metadata(pr):
+    fields = [pr["title"].strip(JS_WHITESPACE), (pr.get("body") or "").strip(JS_WHITESPACE)]
+    return hashlib.sha256(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def approved_hcl(head):
+    """Independent scope check, before init or obtaining OIDC credentials."""
+    import hcl2
+    mode, kind, _ = git("ls-tree", head, "--", "main.tf").split()[:3]
+    ensure((mode, kind) == ("100644", "blob"), "Wrapper precisa ser um arquivo normal")
+    hcl = hcl2.loads(git("show", head + ":main.tf"))
+    ensure(hcl.keys() <= {"variable", "locals", "module", "output"}, "Bloco HCL fora do escopo")
+    pinned = {
+        "source": "terraform-aws-modules/ecs/aws//modules/cluster",
+        "version": "7.9.0",
+        "create_cloudwatch_log_group": False,
+        "create_task_exec_iam_role": False,
+        "create_task_exec_policy": False,
+        "create_infrastructure_iam_role": False,
+        "create_node_iam_instance_profile": False,
+        "create_security_group": False,
+        "configuration": None,
+    }
+    ensure(len(hcl.get("module", [])) == 1 and list(hcl["module"][0]) == ["cluster"],
+           "A candidata deve usar somente o módulo ECS revisado")
+    module = hcl["module"][0]["cluster"]
+    expected = pinned.keys() | {"name", "setting", "cluster_capacity_providers",
+                                 "default_capacity_provider_strategy", "tags"}
+    ensure(module.keys() == expected and all(module.get(k) == v for k, v in pinned.items()),
+           "Contrato de dependência ou configuração de cluster não autorizado")
+
+
+def execution_scope(base, head, ref, authored_by_owner):
+    files = set(git("diff", "--no-renames", "--name-only", base, head).splitlines())
+    if ref == RELEASE_BRANCH:
+        # vcs identity and deterministic Release Please proposal verification
+        # are independent requirements of the publication gate.
+        return "release" if authored_by_owner and files == RELEASE_FILES else "unreviewed"
+    docs = {f for f in files if f == "README.md" or (f.startswith("docs/") and f.endswith(".md"))}
+    if files - docs == {"main.tf"}:
+        return "functional"
+    # Documentation and technical changes never obtain authority via this route.
+    return "unreviewed"
+
+
+def stable_anchor(base):
+    anchor = configuration("brownfield")
+    manifest = json.loads(git("show", base + ":.release-please-manifest.json"))
+    if manifest.get(".") != anchor["version"]:
+        checked = json.loads(subprocess.check_output(
+            ["node", str(Path(__file__).with_name("stable.cjs")), base], text=True))
+        ensure(SHA.fullmatch(checked["commit"]), "Estável sem identidade")
+        return checked
+    stable = api("releases/latest")
+    ensure(stable["id"] == anchor["release_id"] and stable["tag_name"] == anchor["tag"] and
+           api("git/ref/tags/" + anchor["tag"])["object"]["sha"] == anchor["commit"] and
+           git("rev-parse", anchor["commit"] + "^{tree}") == anchor["tree"], "Stable divergente")
+    return anchor
 
 
 def latest_ci(number, head, base):
@@ -83,11 +150,7 @@ def snapshot(number):
     ensure(git("rev-parse", "HEAD") == base, "Base mudou")
     git("fetch", "-q", "--no-tags", "origin", f"refs/pull/{number}/head")
     ensure(git("rev-parse", "FETCH_HEAD") == head, "Head mudou")
-    anchor = configuration("brownfield")
-    stable = api("releases/latest")
-    ensure(stable["id"] == anchor["release_id"] and stable["tag_name"] == anchor["tag"] and
-           api("git/ref/tags/" + anchor["tag"])["object"]["sha"] == anchor["commit"] and
-           git("rev-parse", anchor["commit"] + "^{tree}") == anchor["tree"], "Stable divergente")
+    anchor = stable_anchor(base)
     merge = pr.get("merge_commit_sha")
     tree = git("rev-parse", head + "^{tree}")
     current = False
@@ -102,7 +165,8 @@ def snapshot(number):
     policy = git("rev-parse", base + "^{tree}")
     result = dict(number=number, base=base, observed=observed, head=head, merge=merge, tree=tree,
                   stable=anchor["commit"], policy=policy, current=current, draft=pr["draft"],
-                  metadata=digest([pr["title"], pr["body"] or ""]),
+                  metadata=digest([pr["title"], pr["body"] or ""]), release_metadata=metadata(pr),
+                  scope=execution_scope(base, head, pr["head"]["ref"], pr["user"]["id"] == OWNER) if current else "stale",
                   profile=classify(base, head) if current else "stale",
                   ci=latest_ci(number, head, base))
     result["ticket"] = digest(result)
@@ -115,11 +179,18 @@ def authorized():
            and e["GITHUB_EVENT_NAME"] == "workflow_dispatch" and e["GITHUB_REF"] == "refs/heads/main"
            and e["GITHUB_ACTOR_ID"] == str(OWNER) and e["GITHUB_RUN_ATTEMPT"] == "1",
            "Exige um novo dispatch do owner na main")
+    ensure(e.get("APPROVED_SCENARIO") in ("standard", "nondefault"), "Cenário fora do escopo")
+    ensure(all(SHA.fullmatch(e.get(key, "")) for key in ("APPROVED_HEAD", "APPROVED_TREE")),
+           "Informe head e árvore Git completos")
     data = snapshot(int(e["PR_NUMBER"]))
     ensure(data["current"] and not data["draft"] and data["base"] == e["GITHUB_SHA"]
-           and data["profile"] in ("run", "build") and data["ci"]["status"] == "success"
-           and data["head"] == e["APPROVED_HEAD"] and data["ticket"] == e["APPROVED_TICKET"],
+           and data["scope"] in ("functional", "release") and data["ci"]["status"] == "success"
+           and data["head"] == e["APPROVED_HEAD"] and data["ticket"] == e["APPROVED_TICKET"]
+           and data["tree"] == e["APPROVED_TREE"],
            "Autorização, conteúdo ou contrato desatualizado")
+    if e["APPROVED_SCENARIO"] == "nondefault":
+        ensure(data["scope"] == "functional", "Cobertura de peso em candidata funcional somente")
+    approved_hcl(data["head"])
     return data
 
 

@@ -82,19 +82,87 @@ class TestCandidate(unittest.TestCase):
                   head=dict(sha="feature",repo=repo), draft=False, title="fix: tags", body="",
                   merge_commit_sha="old-merge")
         anchor = review.configuration("brownfield")
-        replies = [pr, {"sha":"new"}, {"id":anchor["release_id"],"tag_name":anchor["tag"]},
-                   {"object":{"sha":anchor["commit"]}}, {"workflow_runs":[]}]
-        with patch.object(review, "api", side_effect=replies), patch.object(review, "git",
-                side_effect=["new","","feature",anchor["tree"],"head-tree","base-tree"]):
+        replies = [pr, {"sha":"new"}, {"workflow_runs":[]}]
+        with patch.object(review, "api", side_effect=replies), patch.object(review, "stable_anchor", return_value=anchor), \
+                patch.object(review, "git", side_effect=["new","","feature","head-tree","base-tree"]):
             s = review.snapshot(7)
         self.assertEqual((s["base"],s["observed"],s["profile"]), ("new","old","stale"))
         self.assertFalse(s["current"])
 
+    def test_discover_compatible_effects(self):
+        for phase, expected_output in (("noop", {}), ("output", {"fargate_weight":"create"})):
+            p=compatible(phase)
+            report=c.effect(p,"compatible",c.check_plan(p,"compatible"),"a"*64)
+            self.assertEqual(report["outputs"],expected_output)
+            self.assertEqual(report["operations"],dict(create=0,update=0,replace=0,delete=0))
+        product=plan("upgrade")
+        self.assertEqual(c.check_plan(product,"compatible"),{c.CLUSTER:["update"]})
+        unknown=compatible("noop")
+        unknown["resource_changes"][0]["change"]["after_unknown"]={"id":True}
+        with self.assertRaises(SystemExit):
+            c.check_plan(unknown,"compatible")
+        for actions in (["delete","create"],["delete"],["forget"]):
+            mutated=plan("upgrade")
+            mutated["resource_changes"][0]["change"]["actions"]=actions
+            with self.assertRaises(SystemExit):
+                c.check_plan(mutated,"compatible")
+        for checks in ([],[{"status":"pass"}],[{"status":"unknown"}]):
+            p=compatible("noop")
+            p["checks"]=checks
+            if checks and checks[0]["status"]!="pass":
+                with self.assertRaises(SystemExit):
+                    c.check_plan(p,"compatible")
+            else:
+                self.assertEqual(c.check_plan(p,"compatible"),{})
+
+    def test_scope_independent_of_blobs_and_exact_release_files(self):
+        files = ["main.tf", "main.tf\nREADME.md", "scripts/certify.py\nmain.tf",
+                 ".release-please-manifest.json\nCHANGELOG.md",
+                 ".release-please-manifest.json\nCHANGELOG.md\nmain.tf"]
+        expected_scopes = [("functional","unreviewed"),("functional","unreviewed"),
+                           ("unreviewed","unreviewed"),("unreviewed","release"),("unreviewed","unreviewed")]
+        for changed, (functional,release) in zip(files,expected_scopes):
+            with patch.object(review,"git",return_value=changed):
+                self.assertEqual(review.execution_scope("base","head","fix/lab",True),functional)
+                self.assertEqual(review.execution_scope("base","head",review.RELEASE_BRANCH,True),release)
+                self.assertEqual(review.execution_scope("base","head",review.RELEASE_BRANCH,False),"unreviewed")
+
+    def test_owner_authorization_pins_current_tree(self):
+        sha,base,tree="a"*40,"b"*40,"c"*40
+        reviewed = dict(current=True, draft=False, base=base, scope="functional", ci={"status":"success"},
+                        head=sha, tree=tree, ticket="ticket")
+        env = dict(GITHUB_REPOSITORY=review.REPO,GITHUB_REPOSITORY_ID=str(review.REPOSITORY_ID),
+                   GITHUB_EVENT_NAME="workflow_dispatch",GITHUB_REF="refs/heads/main",
+                   GITHUB_ACTOR_ID=str(review.OWNER),GITHUB_RUN_ATTEMPT="1",PR_NUMBER="7",
+                   GITHUB_SHA=base,APPROVED_HEAD=sha,APPROVED_TREE=tree,APPROVED_TICKET="ticket",
+                   APPROVED_SCENARIO="standard")
+        with patch.dict(review.os.environ,env), patch.object(review,"snapshot",return_value=reviewed), \
+                patch.object(review,"approved_hcl") as exact:
+            self.assertEqual(review.authorized(),reviewed)
+            exact.assert_called_once_with(sha)
+            for key,value in (("APPROVED_TREE","d"*40),("APPROVED_TICKET","obsolete"),("GITHUB_RUN_ATTEMPT","2")):
+                with patch.dict(review.os.environ,{key:value}),self.assertRaises(RuntimeError):
+                    review.authorized()
+            exact.assert_called_once_with(sha)
+
+    def test_other_region_must_be_empty_before_provisioning(self):
+        with patch.object(c,"inventory",return_value=set()), patch.object(c,"status",side_effect=[None,None]):
+            c.available()
+        with patch.object(c,"inventory",return_value=set()), patch.object(c,"status",side_effect=[None,{"status":"ACTIVE"}]):
+            with self.assertRaisesRegex(SystemExit,"outra região"):
+                c.available()
+
+    def test_cleanup_refuses_other_region_even_if_ARN_matches(self):
+        deleted=plan("delete")
+        deleted["resource_changes"][0]["change"]["before"]["region"]="sa-east-1"
+        with patch.dict(c.os.environ,LAB_WORKLOAD_REGION="us-east-1"):
+            with self.assertRaisesRegex(SystemExit,"Região do state"):
+                c.check_plan(deleted,"delete",c.MANAGED)
+
     def test_cleanup_survives_failure(self):
         reviewed = dict(head="head", stable="stable")
         with patch.object(review,"authorized",return_value=reviewed), \
-                patch.object(review,"configuration",return_value={"approved":{"blob":{"expect":"noop"}}}), \
-                patch.object(c,"run",return_value="blob"), patch.object(c,"select"), \
+                patch.object(c,"select"), \
                 patch.object(c,"inventory",return_value=set()), patch.object(c,"status",return_value=None), \
                 patch.object(c,"stage",side_effect=RuntimeError("apply")), patch.object(c,"cleanup") as cleanup:
             with self.assertRaisesRegex(RuntimeError,"apply"):

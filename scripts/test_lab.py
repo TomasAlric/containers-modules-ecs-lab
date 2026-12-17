@@ -28,7 +28,7 @@ def plan(phase):
         rows.append(dict(address=addr,mode="managed",change=dict(actions=[action],before=before,after=after)))
     return dict(complete=True,applyable=True,errored=False,resource_changes=rows)
 
-@patch.dict(c.os.environ,EXPECTED_ARN=ARN,AWS_REGION=b.REGION,AWS_DEFAULT_REGION=b.REGION)
+@patch.dict(c.os.environ,EXPECTED_ARN=ARN,AWS_REGION=b.REGION,AWS_DEFAULT_REGION=b.REGION,LAB_WORKLOAD_REGION=b.REGION)
 class TestLab(unittest.TestCase):
     def test_pre_apply_guards(self):
         for fault in ("stale_main", "changed_plan", "none"):
