@@ -167,9 +167,9 @@ async function preview(ctx,number,stable) {
 
 async function main() {
   const base=execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim();
-  const preview=contextAt(base);
-  requireThat(preview.config.mode==='preview' && preview.repoApi('commits/main').sha===base,'Modo ou base inválido');
-  const ctx=new Context({ ...preview.config, merge_actor_ids: [preview.config.publisher.id] });
+  const installation=contextAt(base);
+  requireThat(installation.config.mode==='preview' && installation.repoApi('commits/main').sha===base,'Modo ou base inválido');
+  const ctx=new Context({ ...installation.config, merge_actor_ids: [installation.config.publisher.id] });
   ctx.repositoryId=1498701422;
   const status=await inspectRelease(ctx,base);
   if (status.state !== 'published') {
