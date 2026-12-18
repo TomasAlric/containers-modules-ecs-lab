@@ -8,6 +8,7 @@ O wrapper gerencia as tags de propriedade e `Product = "Containers Products"`. E
 
 ## Resultados e decisões
 
+- [ADR-004 · Testes de infraestrutura — referência pública](docs/ADR-004-Testes-Infraestrutura/index.md)
 - [Homologação integrada e checkpoints](Homologacao-Integrada-ECS.md)
 - [Runbook de release e isolamento](docs/operacao-release-ecs.md)
 - [Certificação AWS pré-merge, impacto de contratos e custo do preview](Certificacao-ECS-Infraestrutura.md)
