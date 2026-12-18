@@ -3,6 +3,7 @@
 
 const assert = require('node:assert/strict');
 const {execFileSync} = require('node:child_process');
+const {join} = require('node:path');
 const {body, aws, unchanged} = require('./preview.cjs');
 const {proofApplies} = require('./summary.cjs');
 const kit = process.env.KIT_ROOT + '/release/';
@@ -88,6 +89,7 @@ async function test() {
   assert.equal(realDelta.status,'observed');
   assert.ok(body(ctx,s,mock,{state:'absent'},realDelta).includes('Input `fargate_weight` · adição, opcional · padrão 1'));
   console.log('Renderer · contrato inédito, metadados, evidência ausente/obsoleta e cleanup · PASS');
+  execFileSync(process.execPath, [join(__dirname, 'test_preview_reconciliation.cjs')], {stdio:'inherit'});
 }
 
 test().catch(error=>{console.error(error.message); process.exitCode=1;});
