@@ -17,7 +17,7 @@ description: "Jornada BUILD e RUN, certificação de upgrade e release, governan
 | RUN | Reproduza o defeito com um teste focado. Entregue a correção junto da regressão e execute os contratos anteriores. |
 | Mudança documental | Confira exemplos, links e a previsão de versão de acordo com a configuração do módulo. |
 
-Nas duas jornadas, o módulo mantém os casos de teste e o componente reutilizável mantém a orquestração. Registre a versão da CLI e o escopo de cada resultado ao comparar evidências.
+No ensaio sintético, o BUILD alterou três arquivos e o RUN alterou dois, com zero edições na central. Foram 22 testes por alteração e 25 na composição nas duas versões ensaiadas, 1.17.3 e 1.6.6. Esses números medem o cenário sintético, sem estimativa de esforço humano ou cobertura de workloads.
 
 A mudança fica pronta para revisão quando os casos obrigatórios passam, a compatibilidade afetada foi avaliada, a evidência pertence à revisão e a política de impacto e limpeza foi atendida. O workflow manual pode explorar cenários. Os checks do PR tratam a candidata e sua tentativa como a unidade de avaliação.
 
